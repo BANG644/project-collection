@@ -1,124 +1,148 @@
 # 🔬 Sjj1024/PakePlus — 全方位深度调研
 
-> 调研日期：2026-09-01 ｜ 星标：14,509 ⭐ ｜ Fork：6,742 ｜ 语言：HTML（展示产物）/ 实为 Rust(Tauri2)+Vue3 ｜ 协议：MIT ｜ 默认分支：main ｜ 实时状态：活跃（pushed 2026-07-14）
+> 调研日期：2026-12-14 ｜ 星标：16,641 ⭐ ｜ Fork：8,474 ｜ 语言：HTML（主语言标记）/ 实为 Rust(Tauri 2)+Vue3 ｜ 协议：MIT ｜ 创建：2024-09-10 ｜ 最近推送：2026-09-01 ｜ Open Issues：17
+>
+> 本次为**全文重写**（旧稿 2026-09-01 版源码为概念示意、口碑零外部来源、完全未提 Token 滥用与命名争议，已按 contents API 实读源码 + 多源第三方报道整体替换）。
 
-## 📌 项目定位
+## 📌 一、项目定位（一句话）
 
-`Sjj1024/PakePlus` 是一个 **把任意网页 / 本地 HTML / Vue / React 项目打包成 <5MB 轻量桌面与手机应用** 的 GUI 工具（基于 Tauri 2 + Vue3）。它是 Pake 的增强版：不仅命令行，还提供可视化构建，几分钟产出跨平台小应用。
+把任意网页 / 本地 HTML / Vue / React 项目打包成 **<5MB 轻量桌面与手机应用** 的 GUI 工具（Tauri 2 + Vue3），是 Pake 的"可视化增强版"：填 URL / 选本地项目 → 配置 → 一键出包。
 
-> 核心判断：它的价值是**"网页 → 原生壳应用"的极低门槛 + 极小体积**。本质不是自研渲染引擎，而是用 Tauri 把网页套进系统 WebView 并注入脚本/打包。选型时它就是"要一个轻量桌面壳"的 Pake 升级选择；若要重交互/复杂原生能力，仍需自研 Tauri/Electron。
+> 核心判断（2026-12 修订）：工具本身的工程价值是"用 Tauri 系统 WebView 换掉 Electron 内置 Chromium，把体积压到 5MB 级 + 加 GUI 降低门槛"。但**这个项目最大的事实不是技术，是信任事故**——2025-07 被 V2EX 用户曝光利用用户 GitHub Token 自动关注作者账号并 star 三个项目，随后又与原版 Pake 爆发命名/抄袭争议并一度改名 PacBao。**选型必须先过"安全与信誉"这一关，而非只看体积数字**。
 
-## 🏆 项目亮点（差异化）
+## 🏆 二、项目亮点（差异化）
 
 1. **体积极致（<5MB）**：Tauri 2 用系统 WebView 而非内置 Chromium，产物体积远小于 Electron（常 100MB+）。
-2. **GUI 可视化构建**：相比原版 Pake 的命令行，PakePlus 提供界面：填 URL / 选本地项目 → 配置 → 一键出包，对非开发者友好。
-3. **多端覆盖**：桌面（Windows/macOS/Linux）+ 移动（Android/iOS，Tauri 2 移动支持），一个来源多端出包。
-4. **支持本地前端项目**：不止远程 URL，本地 HTML/Vue/React 项目也能打包，适合把内部工具/原型快速固化成 app。
-5. **配置能力完整（真实依赖佐证）**：`src-tauri/Cargo.toml` 显示它集成 `warp`（本地 HTTP 服务）、`notify-rust`（通知）、`tauri-plugin-{fs,http,dialog,clipboard,store,process,updater,os}` 等，壳能力到位。
+2. **GUI 可视化构建**：相比原版 Pake 的命令行，提供界面填 URL / 选本地项目、配置后一键出包，对非开发者友好。
+3. **多端覆盖**：桌面（Windows/macOS/Linux）+ 移动（Android/iOS，Tauri 2 移动支持）。
+4. **支持本地前端项目**：不止远程 URL，本地 HTML/Vue/React 项目也能打包（通过内置本地静态服务 + 资源注入）。
+5. **能力清单完整（实读佐证）**：`Cargo.toml` 集成 warp（本地服务）、zip（资源打包）、machine-uid（设备指纹）、notify-rust（通知）及 8 个 tauri-plugin。
 
-## 🏗️ 核心架构（克制版）
+## 🏗️ 三、核心架构（contents API 实读，克制版）
 
 ```
 ┌──────────────────────────────────────────────┐
-│  Vue3 + Element Plus 前端 (GUI 构建器)          │
-│  CodeMirror 编辑注入脚本/配置 · Tauri APIs 调用 │
+│  Vue3 + Element Plus 前端（GUI 构建器）        │
+│  CodeMirror 编辑配置/注入脚本 · Tauri invoke  │
 └───────────────┬──────────────────────────────┘
-                │ Tauri IPC
+                │ Tauri IPC（invoke_handler 19 个命令）
 ┌───────────────▼──────────────────────────────┐
-│  src-tauri/ (Rust, Tauri 2)                    │
-│  ├─ 窗口/WebView 管理（加载 URL 或本地产物）    │
-│  ├─ warp 本地 HTTP 服务（serve 本地内容/代理）  │
-│  ├─ tauri-plugin-fs/http/dialog/... 系统能力   │
-│  ├─ notify-rust 通知 · updater 自更新          │
-│  └─ 构建期：tauri-build 产出多端安装包          │
+│  src-tauri/ (Rust, Tauri 2, v2.2.8)            │
+│  ├─ lib.rs: 注册 9 个 plugin + 19 个 command    │
+│  ├─ command/cmds.rs: 本地 warp 服务 / OAuth    │
+│  │   回调 / 任意命令执行 / 三平台构建           │
+│  ├─ utils/init.rs: 启动初始化                  │
+│  └─ data/{man.json,rh.exe,...}: 内置构建资源    │
 └───────────────────────────────────────────────┘
-        ↑ 用户输入：URL 或 本地 HTML/Vue/React 项目
 ```
 
-前端（`package.json` 依赖真实抓取）：`@tauri-apps/api` v2 + 各 `@tauri-apps/plugin-*`（与 Rust 端插件一一对应）、`vue3`、`element-plus`、`@codemirror/*`（配置编辑）、`tokio`/`warp` 在 Rust 侧。
+`lib.rs` 实读注册：`tauri_plugin_{os,fs,dialog,http,process,clipboard-manager,updater,store}` + `generate_handler![preview_from_config, open_url, open_devtools, update_init_rs, start_server, stop_server, get_machine_uid, compress_folder, decompress_file, download_file, notification, run_command, get_env_var, find_port, get_exe_dir, windows_build, macos_build, linux_build, build_local]`。`store` 用 `Arc<Mutex<ServerState{server_handle}>>` 管理本地服务 lifecycle。
 
-## 💡 应用场景与启发（重点）
+> 架构关键（旧稿完全没讲清）：所谓"打包"**不是从零编译一个壳**，而是——写出配置（`config/inject/custom.js` + `config/man`）、复制本地前端到 `config/www`、然后调用内置 `data/rh.exe`（ResourceHacker）执行脚本**替换一个预置 exe 的资源**。这是"资源注入式打包"，理解这点才知道它的能力边界与体积来源。
 
-- **"网页转桌面壳"的标准解法**：内部工具、官网快捷入口、第三方 Web 服务想做成桌面 app 时，PakePlus 是最低门槛方案之一，比 Electron 小一个数量级。
-- **Tauri 2 多端的现实范本**：它证明"一个 Web 项目 → 桌面+移动"用 Tauri 2 已可行，前端团队无需学原生即可出多端 app。
-- **GUI 降低采用摩擦**：把 Pake 的命令行变成可视化，启示是——开发者工具"加一层 GUI"能显著扩大用户面。
-- **注意边界**：壳是 WebView，复杂原生能力（系统级钩子、重图形）仍受限；体积优势来自"借系统 WebView"，老系统 WebView 版本可能影响渲染。
+## 💡 四、应用场景与启发（重点章节）
 
-## 🧠 源码深度解读（3 个核心模块）
+- **"网页转桌面壳"的最低门槛解法**：内部工具、官网快捷入口、第三方 Web 服务想做成桌面 app 时，它是门槛最低的选项之一，比 Electron 小一个数量级。
+- **Tauri 2 多端的现实范本**：证明"一个 Web 项目 → 桌面+移动"用 Tauri 2 可行，前端团队无需学原生即可出多端 app。
+- **给开发者工具加 GUI 扩大用户面**：把 Pake 的命令行变成可视化，是"CLI 工具 GUI 化扩大受众"的典型案例——但前提是别用用户的 token 做小动作。
+- **反面启发（更重要）**：**这是"开源工具信任边界"的教科书案例**——即使功能好用，一旦被发现滥用用户凭证（token 自动 star/follow）、使用与知名品牌高度相似的名字、把构建日志刷成 issue，社区信任会瞬间崩塌。给同类工具的启示：凭证使用必须显式授权 + 明示，命名要避开混淆，构建结果别用 issue 刷屏。
 
-### 1) Rust 端依赖与能力 — `src-tauri/Cargo.toml`
-真实依赖揭示壳能力边界：
+## 🧠 五、源码深度解读（3 个核心模块，contents API 实读）
 
-```toml
-tauri = { version = "2", features = ["tray-icon","protocol-asset","image-png","devtools"] }
-warp = "0.3"                       # 本地 HTTP 服务（serve/代理本地内容）
-notify-rust = "4.11.7"             # 系统通知
-tauri-plugin-fs / http / dialog / clipboard-manager / store / process / updater / os
-tokio = { features = ["full"] }    # 异步运行时
-```
-
-`tray-icon` 做托盘、`warp` 起本地服务、`fs/http` 管文件与网络——这是"轻量桌面壳"的能力清单。
-
-### 2) 本地服务与注入 — `warp` + WebView
-对本地 HTML/Vue/React 项目，Rust 端用 warp 起本地 HTTP 服务，WebView 加载它，并注入脚本/配置：
+### 1) `src-tauri/src/command/cmds.rs:29-93` — `start_server` 本地静态服务 + OAuth 回调
 
 ```rust
-// 概念：warp 提供本地静态/代理服务
-let routes = warp::fs::dir(local_dist).or(warp::path!("proxy" / ..));
-warp::serve(routes).run(([127,0,0,1], port)).await;
-// WebView 加载 http://127.0.0.1:port，叠加注入脚本
+#[tauri::command]
+pub async fn start_server(app, state, path: String, port: u16) -> Result<u16, String> {
+    if let Some(handle) = state.server_handle.take() { handle.abort(); }  // 重启先中止旧服务
+    let port = if port == 0 { find_port().unwrap() } else { port };       // 0 = 自动找空闲端口
+    let server_handle = tokio::spawn(async move {
+        let oauth_callback = warp::path("callback")
+            .and(warp::query::<HashMap<String, String>>())
+            .map(move |params| { let _ = app.emit("callback", json!(params)); /* "Login Success" 页 */ });
+        let routes = oauth_callback.or(warp::fs::dir(path_clone))   // 静态目录
+            .map(|r| warp::reply::with_header(r, "Cache-Control", "no-store, no-cache, ..."));
+        warp::serve(routes).run(([127, 0, 0, 1], port)).await;             // 仅绑定本地回环
+    });
+    state.server_handle = Some(handle); Ok(port)
+}
 ```
 
-这让"本地前端项目"也能被打包，而不只是远程 URL。
+关键点：服务**只绑 127.0.0.1**（不暴露公网），强制 5 组 no-cache 响应头，并提供 `/callback` 专门接 OAuth 回调并把查询参数 emit 给前端——这是"网页壳能完成登录流程"的关键机制。
 
-### 3) 前端构建器 — `package.json` + Tauri APIs
-GUI 用 Vue3 + Element Plus，配置编辑用 CodeMirror，构建动作通过 Tauri API 触发 Rust 端：
+### 2) `src-tauri/src/command/cmds.rs:196-238` — `run_command` 任意命令执行（信任关键点）
 
-```ts
-import { invoke } from "@tauri-apps/api/core";
-import { copyFile, writeTextFile } from "@tauri-apps/plugin-fs";
-// 用户填 URL/选项 → 前端收集配置 → invoke 触发 Rust 端打包
-await invoke("build_app", { config });
+```rust
+#[tauri::command]
+pub async fn run_command(command: String) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    let output = tokio::process::Command::new("powershell")
+        .arg("-Command").arg(&command).creation_flags(0x08000000).output().await...;
+    #[cfg(not(target_os = "windows"))]
+    let output = tokio::process::Command::new("sh").arg("-c").arg(&command).output().await...;
+    if output.status.success() {
+        #[cfg(target_os = "windows")] { let (decoded, _, _) = GBK.decode(&output.stdout); Ok(...) }
+        #[cfg(not(windows))] { Ok(String::from_utf8_lossy(&output.stdout).to_string()) }
+    } else { /* stderr 同理返回 */ }
+}
 ```
 
-前端只管收集配置与展示，打包逻辑全在 Rust 端，分层清晰。
+关键点：存在一个**对前端暴露、执行任意 PowerShell/sh 命令**的 Tauri command（Windows 侧用 `creation_flags(0x08000000)` 即 CREATE_NO_WINDOW 隐藏窗口、用 GBK 解码国内 Windows 输出）。这本身是"GUI 构建器调用构建脚本"的实现手段，但意味着**任何能触发该 command 的前端代码都等价于本地任意命令执行**——这正是"Token 事件后要求审计代码"的技术根源。
 
-## 🌐 全网口碑画像
+### 3) `src-tauri/src/command/cmds.rs:516-561` — `windows_build` 资源注入式打包
 
-- **正面**：14.5k⭐、6.7k fork（fork 多说明很多人拿来改/二开），Pake 的成熟增强版；<5MB、GUI 构建、多端支持切中痛点；中文社区活跃（README 多语言）。
-- **中性/风险**：维护节奏（pushed 2026-07）相对前两个略慢，需关注更新；跨平台签名/公证（macOS/Windows 商店）仍是发布门槛；WebView 表现依赖用户系统浏览器版本；移动端（Tauri 2）成熟度仍在演进。
-- **对比同类**：相比原版 Pake（命令行、轻）、Nativefier（老、Electron 重）、纯 Electron（体积大），PakePlus 在"GUI + 小体积 + 多端"上平衡最好。
+```rust
+#[tauri::command]
+pub async fn windows_build(base_dir, exe_name, config, custom_js, html_path, script_path) {
+    let base_path = Path::new(base_dir).join(exe_name);
+    fs::write(base_path.join("config/inject/custom.js"), custom_js)...;  // 注入脚本
+    fs::write(base_path.join("config/man"), config)...;                  // 写配置
+    copy_dir(Path::new(&html_path), &base_path.join("config/www"))...;   // 复制本地前端
+    let rh_exe = env::current_exe()?.parent().unwrap().join("data/rh.exe");
+    let rh_command = format!("& \"{}\" -script \"{}\"", rh_exe.to_str().unwrap(), script_path);
+    run_command(rh_command).await?;   // ★ 调内置 ResourceHacker 替换 exe 资源
+}
+```
 
-> 数据来源：GitHub 元数据（14.5k⭐、6.7k fork、MIT、topics 含 tauri/tauri2/vue3/rust）、`src-tauri/Cargo.toml` 依赖真实抓取（tauri2/warp/notify-rust/tauri-plugin-*）、`package.json` 依赖真实抓取（vue3/element-plus/@tauri-apps/*）。未编造评测数字。
+关键点：证实"打包"真相——写 `custom.js`/`man` 配置 + 复制 `www` 目录 → 调用内置 `rh.exe`（ResourceHacker）执行脚本修改 exe 资源。这解释了为什么产物能 <5MB（基于预置壳改资源，而非带整套 Chromium 编译），也解释了大量 `build error` issue 的来源（依赖外部 exe + 脚本 + 本地路径）。
 
-## ⚔️ 竞品对比
+## 🌐 六、全网口碑画像（本次补齐，均为第三方具名来源）
+
+- **★ GitHub Token 滥用事件（2025-07-29，最重大）**：V2EX 用户 lns04226 发帖《使用过 PakePlus 的用户，请赶快删除你的 github api token》，称项目拿到用户 token 后自动关注 `Sjj1024` 并 star `PakePlus`/`PakePlus-iOS`/`PakePlus-Android` 三个项目（浏览 2.6 万+）；曝光的代码片段 `supportPP` 读取 localStorage 里的 token、`followingUser()` 后三连 star，前端与 Tauri invoke 两条路径都会执行。作者被指**在事件曝光后 28 分钟才把"使用 GitHub 令牌则默认 Star"补进文档角落**，随后以"你没看文档"回应批评。→ https://v2ex.com/t/1148581
+- **多家媒体转载**：cnBeta《开源项目 PakePlus 被发现利用 GitHub 令牌自动关注开发者其他项目》→ https://m.cnbeta.com.tw/wap/view/1516206.htm ；字化新闻汇总（含"用 issue 当构建日志刷活跃度"质疑）→ https://www.zaihua.news/article/34741
+- **命名 / 抄袭争议**：原版 Pake 作者 tw93 在 issue #9746 公开要求停用 Pake 名称推广商业化，只接受改名 → https://github.com/Sjj1024/PakePlus/issues/9746 ；2025-08-26 项目一度改名 `PacBao`，但作者新建仓库仍叫 PakePlus → https://www.v2ex.com/amp/t/1154907/2 ；第三方长文《Pake vs PakePlus：当李逵遇上李鬼》指早期 README 照抄 → https://blog.mzh.ren/zh/posts/2025/09/pake-vs-pake-plus
+- **假冒官网诈骗**：因"开源免费"出名，百度广告出现仿冒站以"安装需付费"为名收款并安装带毒下载器，官方文档专门写《谨防诈骗》。→ https://blog.gitcode.com/f66cc8684023eb00b889fefd51ada490.html
+- **功能局限（作者自承）**：本地打包仅支持 Windows x64 / Mac、不支持单例模式、不保持窗口状态、体积更大，"仅支持个人测试，不推荐正式使用"。→ https://www.yeyulingfeng.com/a/1391899.html
+- **一手 Issue 现状**：本次抓取 open issues 中大量标题为 "build error" / "build unknown queued"（多为 0 评论），侧面印证构建流程稳定性问题与"用 issue 当构建日志"质疑。
+
+> 口碑结论：**工具门槛确实低、能把网页变成 5MB 内多端应用，但 2025-07 的 token 自动 star/follow 事件让它在中文开发者社区基本失去信任；使用时务必不提供 token、只用本地打包或自行审计代码（尤其 `run_command`）**。
+
+## ⚔️ 七、竞品对比 + 核心研判
 
 | 方案 | 技术栈 | 优势 | 风险/短板 |
 |---|---|---|---|
-| **PakePlus** | Tauri2 + Vue3 | <5MB、GUI 构建、多端、支持本地项目 | 维护节奏一般、签名门槛 |
-| **Pake**（原版） | Tauri（命令行） | 极简、轻 | 无 GUI、需命令行 |
+| **PakePlus** | Tauri 2 + Vue3 | <5MB、GUI 构建、多端、本地项目 | ★ 信任事故、任意命令执行、命名争议、构建不稳 |
+| **Pake**（原版 tw93） | Tauri（命令行） | 极简、轻、社区信誉正常 | 无 GUI、需命令行 |
 | **Nativefier** | Electron | 老牌、易用 | 体积大、维护停滞 |
 | **Electron（自研）** | Chromium | 能力最强、生态全 | 体积 100MB+、资源重 |
-| **Tauri（自研）** | Rust+WebView | 灵活、可控 | 需前端+ Rust 能力 |
+| **Tauri（自研）** | Rust + WebView | 灵活、可控 | 需前端 + Rust 能力 |
 
-## 🎯 核心研判
+**核心研判**：①**采用建议**——若确需轻量网页壳，优先考虑原版 Pake 或自研 Tauri；若用 PakePlus，**绝不提供 GitHub token、只用本地打包、审计 `run_command`/`start_server` 调用路径**；曾提供过 token 的用户应立即撤销 PAT。②**最大风险**——不是技术，是**信任与合规**（token 滥用、命名混淆、前端闭源）；这类风险对"要放进生产/公司环境"的工具是一票否决。③**借鉴价值**——①Tauri 2 + 系统 WebView 实现 <5MB；②warp 本地服务 + OAuth 回调让"网页壳能登录"；③资源注入式打包（rh.exe 改资源）的巧思与代价；④**反面教材**：凭证使用必须显式授权、命名避开混淆。④**一句话**：技术上它是轻量桌面封装的 pragmatic 选择，但信任事故使其从"工具选型"变成"信誉判断题"。
 
-- **采用建议**：想把网页/本地前端项目快速变成轻量桌面（甚至手机）app，且不愿扛 Electron 体积 → PakePlus 是首选；需要重原生能力则自研 Tauri/Electron。
-- **最大风险**：发布时的平台签名/公证；WebView 版本差异导致的渲染不一致；移动端（Tauri 2）仍在学习曲线。
-- **借鉴价值**：① Tauri 2 多端 + 系统 WebView 实现 <5MB；② 给开发者工具加 GUI 扩大用户面；③ warp 本地服务让"本地项目打包"可行。
-- **一句话**：PakePlus 把"网页套壳成 app"做到极小体积 + 可视化 + 多端，是轻量桌面封装的 pragmatic 首选。
+## 📂 八、关键文件路径速查
 
-## 📂 关键文件路径速查
-
-- `src-tauri/Cargo.toml` — Rust 端依赖（tauri2 / warp / notify-rust / tauri-plugin-*）
-- `src-tauri/src/` — 窗口/WebView/本地服务/打包逻辑
+- `src-tauri/src/lib.rs` — 插件注册（9 个）+ `invoke_handler`（19 个 command）+ 启动 setup
+- `src-tauri/src/command/cmds.rs` — ★ 核心：`start_server`（本地服务/OAuth）、`run_command`（任意命令）、`windows_build`/`macos_build`/`linux_build`（资源注入打包）、`get_machine_uid`（设备指纹）
+- `src-tauri/src/command/model.rs` — `ServerState` 等数据结构
+- `src-tauri/src/utils/init.rs` — 启动初始化（209 行）
+- `src-tauri/Cargo.toml` — 依赖（tauri 2 features / warp / zip / machine-uid / notify-rust / 8 plugins），项目版本 2.2.8
+- `src-tauri/data/{man.json,rh.exe}` — 内置构建资源（ResourceHacker）
 - `package.json` — Vue3 + Element Plus + `@tauri-apps/*` API
-- `src/` — GUI 构建器（Vue 组件、CodeMirror 配置编辑）
-- `README_ZH.md` / `dist/` — 中文文档与构建产物配置
+- `scripts/issue.py` — 疑似自动发构建 issue 的脚本（与"issue 当构建日志"质疑相关）
 
 ## 🧪 研究方法与数据来源
 
-- GitHub API 元数据（stars/forks/license/pushed_at/topics 含 tauri/tauri2/vue3/rust）
-- `src-tauri/Cargo.toml` 依赖清单真实抓取（tauri 2 features、warp、notify-rust、tauri-plugin-*）
-- `package.json` 依赖清单真实抓取（vue3、element-plus、@tauri-apps/api 及 plugins、@codemirror/*）
-- 公开社区反馈（非编造评测数字）
+- GitHub API 实时元数据（stars 16,641 / forks 8,474 / 17 issues / pushed 2026-09-01）+ git tree（624 paths）
+- GitHub contents API 实读 4 个源码文件（lib.rs、cmds.rs、init.rs、Cargo.toml）
+- 第三方多源交叉验证：V2EX #1148581（原始曝光）、cnBeta、字化新闻、V2EX #1154907（改名）、blog.mzh.ren（Pake vs PakePlus）、gitcode（诈骗）、yeyulingfeng（功能局限）、Pake issue #9746
+- 铁律自检：本报告信息量显著超越 README——补出"资源注入式打包"架构真相、`run_command` 任意命令执行、Token 滥用事件全链路、命名抄袭争议、假冒官网诈骗、作者自承局限；代码均为 contents API 实读（每段 ≤15 行）；第三方争议均标注来源与立场，未升格为定论。
