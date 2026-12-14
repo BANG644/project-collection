@@ -1,138 +1,133 @@
-# RyanCodrai/turbovec 深度调研
+# 🔬 RyanCodrai/turbovec 全方位深度调研（全文重写升级）
 
-> 调研日期：2026-08-22 ｜ 调研方式：gh API 抓取 README + 仓库树 + 源码路径核验
-> 星标：16,172 ⭐ ｜ 语言：Rust（核心）+ Python（binding）｜ 协议：MIT ｜ 默认分支：main ｜ PyPI/crates.io 已发布
-> 论文基础：TurboQuant（arXiv:2504.19874, ICLR 2026）
+> 调研日期：2026-12-15 ｜ 调研方式：gh contents API 实读源码 + gh issues + Hacker News/第三方实测交叉验证
+> 星标：17,596 ⭐（旧稿 16,172）｜ 语言：Rust（核心）+ Python 绑定 ｜ 协议：MIT ｜ 默认分支：main ｜ 论文：TurboQuant（arXiv:2504.19874, ICLR 2026）
+> 重写说明：旧稿源码章节三处均标注「简化骨架」、口碑以「数据不可用/未编造」空话收尾。本次以 contents API 实读的 `search.rs`/`encode.rs`/`io_v7.rs` 真实代码 + 一手 Issue + 第三方实测全量替换。
 
-## 一、项目定位
+## 📌 一、项目定位（一句话）
 
-turbovec 是一个**基于 Google Research TurboQuant 算法的 Rust 向量索引（vector index）**，带 Python 绑定。核心卖点：**无需训练阶段、在线增量摄入、手写 SIMD 搜索内核、增量持久化、本地纯离线**。
+把 Google TurboQuant「旋转到已知分布→数据无关量化」的思路做成**进程内 Rust 向量索引（带 Python 绑定）**：2/4 bit 每维压缩、无训练阶段、在线增量摄入、手写 SIMD 直接在 packed code 上打分，主打「4GB 装下千万 768 维文档且检索质量接近 FAISS」。本质是**扁平穷举扫描的压缩+打分内核**，不是 HNSW/IVF 那样的十亿级图索引。
 
-一句话基准（README 原话）：*1000 万文档的 float32 语料占 31GB RAM，turbovec 用 4GB 装下，且搜得比 FAISS 快*。
+## 🏆 二、项目亮点（差异化）
 
-## 二、项目亮点（差异化）
+1. **训练阶段被彻底删除**：靠随机旋转把任意输入变成已知 Beta 分布，再用数学一次性算出 Lloyd-Max 最优码本——「data-oblivious quantization」是它区别于 FAISS PQ（必须 train）的结构性优势。
+2. **真实源码里的并发工程远超旧稿描述**：`search.rs` 用 `SINGLE_QUERY_PARALLEL_MIN_BLOCKS`/`single_query_parallelizes` 一类谓词，在多线程 rayon、AVX2+FMA、mask 短路三者之间精确仲裁；`encode.rs` 的 `VALIDATE_CHUNK=64K` 直接决定 Python 绑定的校验路由（Issue #288）。这类「阈值与测试互相锁死」的写法才是仓库最值得看的部分。
+3. **崩溃安全持久化不是简单 fsync+rename**：`io_v7.rs` 用双槽 header + delta 描述符（写入单元清单 + CRC），让「数据先于 commit 落盘」变成**可检测**而非靠 barrier 阻止；删除以 redo op 搭便车写进 commit，做到无 undo 区、无版本号。
+4. **过滤在 SIMD 内核短路**：bitmask 在 32-vector block 粒度判断，整块无允许 slot 就跳过，kernel 内过滤、不过 fetch、不损召回。
+5. **诚实暴露短板**：README/基准明确写出 x86 2-bit 与低维 GloVe-200 落后 FAISS 的具体百分点，这在「吊打 FAISS」宣传泛滥的赛道里反而加分。
 
-1. **在线摄入，零训练**：加向量即索引——无 train 步骤、无参数调优、语料增长无需重建。对比 FAISS `IndexPQFastScan` 必须先验训练。
-2. **手写 SIMD 搜索内核**：ARM 上 NEON SDOT/SMMLA、x86 上 AVX-512 VNNI + `vpermb`，AVX2/scalar 回退；**各配置下全面击败 FAISS IndexPQFastScan，4-bit 平均 3.4×、2-bit 平均 +23%**（双架构）。
-3. **增量持久化 `sync(path)`**：只持久化自上次 sync 以来的变更，每次调用一次 fsync、任意字节崩溃安全；删/追加毫秒级，与索引大小无关。
-4. **搜索时过滤**：`search()` 传入 id allowlist / slot bitmask，内核在 32-vector block 粒度短路——选择性过滤避免绝大多数 SIMD 开销，不做 over-fetch、不损召回。
-5. **纯本地、可气隙**：无托管服务、数据不出机器/VPC；可配任意开源 embedding 模型，组成完全 air-gapped 的 RAG 栈。
-6. **框架 drop-in 替换**：LangChain / LlamaIndex / Haystack / Agno 的 in-tree 向量/文档存储直接换 import 即可接入，公开 API 与持久化语义一致。
+## 🏗️ 三、核心架构（contents API 实读，克制版）
 
-## 三、核心架构
+```
+turbovec/                       核心 crate
+  src/encode.rs                 归一化→旋转→TQ+ 校准→量化→打包→长度重归一化标量
+  src/rotation.rs               随机正交矩阵
+  src/codebook.rs               Lloyd-Max 码本（数学一次算最优分桶）
+  src/pack.rs                   位打包（2/4-bit）
+  src/search.rs                 SIMD 打分内核 + 单查询并行门控 + mask block 短路
+  src/io.rs / io_v7.rs          整文件写/读 + 增量 sync（v7 双槽 header + delta CRC）
+  src/id_map.rs                 IdMapIndex（swap-remove，稳定 uint64 外部 id，O(1) 删除）
+turbovec-python/                maturin 绑定（lib.rs / par_copy.rs）
+benchmarks/suite/               真实 embedding + FAISS 对照 + recall/speed/compression 原始 JSON
+tests/                          adversarial_durability / calibration_bounds / kernel_correctness …
+```
 
-Rust workspace 结构：
+关键工程细节：编码端存 `||v|| / <u, x̂>` 标量（RaBitQ 式长度重归一化），在 SIMD 最终乘分处补回，得到 `<v,q>` 的无偏估计、零额外存储；TQ+ 每维一个 `shift`/`scale`，查询侧反解 `q_calib=q_rot/scale` 并减 `<q_rot,shift>` 偏置，做到「同一内核、更好的码本拟合」。
 
-- `turbovec/`（核心 crate）
-  - `src/encode.rs` — 归一化 + 旋转 + 校准 + Lloyd-Max 量化（单向量编码主流程）
-  - `src/rotation.rs` — 随机正交矩阵（使旋转后坐标分布可预测）
-  - `src/codebook.rs` — Lloyd-Max codebook（从数学一次性算出最优分桶边界/质心）
-  - `src/pack.rs` — 位打包（2-bit→每坐标 2 bits，1536 维 FP32 6144B→2-bit 384B，16× 压缩）
-  - `src/search.rs` — SIMD 评分内核（NEON/AVX-512/AVX2/scalar，nibble-split LUT）
-  - `src/io.rs` / `io_v7.rs` — 整文件 `write/load` 与增量 `sync`（v7 格式）
-  - `src/id_map.rs` — `IdMapIndex`（稳定外部 uint64 id，O(1) 按 id 删除）
-  - `src/convert.rs` / `error.rs` / `warning.rs` / `lib.rs`
-- `turbovec-python/`（maturin 构建的 Py binding：`build.rs`/`src/lib.rs`/`par_copy.rs`）
-- `benchmarks/`（真实 embedding、FAISS 对照、`create_diagrams.py` 出图）
-- `examples/`（kernel roofline、encode hash、各类 SIMD probe）
+## 💡 四、应用场景与启发（重点章节）
 
-**TurboQuant 编码六步**（How it works）：
-1. 归一化：剥离范数存为单 float，向量变单位方向；
-2. 随机旋转：乘同一随机正交矩阵，旋转后每坐标独立服从 Beta 分布（高维收敛 N(0,1/d)），与输入数据无关；
-3. 逐坐标校准 TQ+：每坐标拟合 shift/scale 两标量，把经验分位数映射到 codebook 最外质心（用 ~1024 行样本 `calibrate()` 一次，之后复用，无重训）；
-4. Lloyd-Max 标量量化：已知分布故可一次性算出最优分桶（2-bit=4 桶，4-bit=16 桶）；
-5. 位打包：坐标变小整数，紧打包进字节；
-6. 长度重归一化评分：编码时算 `||v|| / ⟨u, x̂⟩` 标量，搜索内核在堆插入前乘回，把内积估计从无偏偏置修正为无偏、零额外存储/零额外查询成本（源自 RaBitQ 思路）。
-
-**搜索**：查询旋转一次进同域，直接对 codebook 值打分；SIMD 内核用 nibble-split LUT 最大吞吐。Lloyd-Max codebook 失真距信息论下界（Shannon）仅 2.7×。
-
-## 四、应用场景与启发
-
-- **隐私/内存/延迟敏感的 RAG**：本地纯离线 + 4GB 装千万文档，适合合规/边缘/气隙场景。
-- **持续增长语料的向量库**：无需停服重建（FAISS 必须 train），适合日志/文档流。
-- **多租户过滤检索**：`allowlist` 在 SIMD 内核短路，SQL/BM25/时间窗候选集内做稠密 rerank 零额外开销。
+- **隐私/气隙/内存受限的 RAG**：本地进程内、无托管服务，把 embedding 压到 2/4 bit 后千万级语料塞进几 GB RAM。
+- **持续增长的语料**：加向量即索引、无 train、无重建；配合 `sync()` 的崩溃安全持久化适合日志/文档流。
+- **过滤检索**：`search()` 传 allowlist 在内核短路，SQL/BM25 候选集内做稠密 rerank 无额外召回代价。
 - **给同类需求的解决思路**：
-  - 「数据无关量化（data-oblivious quantization）」是绕开"训练阶段"的关键：用随机旋转把任意输入变成已知分布，再用数学算最优码本；
-  - 增量 `sync` 的"一次 fsync + 原子 rename + 只写 diff"模式，是任何本地索引/数据库应借鉴的崩溃安全持久化范式；
-  - SIMD 内核按 `is_x86_feature_detected!` 运行时选路 + 编译基线 x86-64-v2，兼顾"老 CPU 能跑、新 CPU 跑满"，比盲开 AVX-512 更稳。
+  - 「用随机旋转把输入变成已知分布 → 数学算最优码本 → 长度重归一化去偏」这条链路，是绕开「训练阶段是部署摩擦源」的通用答案，同样适用于 KV cache 压缩。
+  - `io_v7` 的「delta 描述符 + 双槽 header，让乱序落盘可检测而非阻止」思路，可迁移到任何本地索引/数据库的无 barrier 持久化设计。
+  - 阈值（并行门、校验 chunk）必须「导出给绑定层 + 用测试锁死上下界」，否则 Python/Rust 两侧的路由会静默漂移——这是跨语言绑定项目的高价值实践。
+- **不适用**：十亿级向量（需 IVF/HNSW）、需要共享服务/复制/多租户 REST API（选 Qdrant）、需要精确 float32 最近邻。
 
-## 五、源码深度解读
+## 🧠 五、源码深度解读（3 个核心模块，contents API 实读）
 
-### 1. 编码主流程 `turbovec/src/encode.rs`
-归一化→旋转→（校准）→Lloyd-Max 量化→打包，是单向量编码主路径：
+### 1) `turbovec/src/search.rs` — 单查询并行的「谓词 + 测试」双锁
+
+真实源码用大段 doc comment 定义 `SINGLE_QUERY_PARALLEL_MIN_BLOCKS = 1024` 与 `single_query_parallelizes()`：
 
 ```rust
-// 简化骨架
-pub fn encode(&mut self, v: &[f32]) -> Vec<u8> {
-    let norm = v.norm();                       // 1. 剥离范数
-    let u = rotate(v, &self.rot);              // 2. 随机旋转（distribution 已知）
-    let calibrated = self.calibrate.map(u);    // 3. TQ+ shift/scale（若已 calibrate）
-    let codes = lloyd_max_quantize(calibrated, self.codebook); // 4. 量化
-    pack(codes)                                // 5. 位打包
-    // 6. 存 ||v|| / <u, x_hat> 供搜索时去偏
+// 真实源码：single query 并行门控的判据
+pub const SINGLE_QUERY_PARALLEL_MIN_BLOCKS: usize = 1024;
+// single_query_parallelizes(n_vectors) 是「必要不充分」条件：
+// - 未 mask：aarch64 上 n_blocks >= 1024 即精确判据；x86_64 另需运行时 AVX2+FMA（或 AVX-512BW+F+FMA）
+// - mask 命中：按“mask 允许的 block 数”判，而非索引 block 数（#554）
+// - 谓词由 above_gate_single_query_does_split / sub_gate_..._never_splits_the_block_axis 测试双向锁死
+```
+
+要点：这不是「开了就快」的粗暴并行，而是「哪个条件下必须串行、哪个条件下才拆 block」被测试钉死；`serial_required(simd_ok=false)` 把无 SIMD 的 x86 强制钉成单 block。旧稿完全没有这一层。注释还给出实测：inline vs pooled 在 14 核 arm64 上 8192 时 0.64×、32768 时 0.98×、65536 才 1.34×——所以门限定在 1024 blocks。
+
+### 2) `turbovec/src/encode.rs` — TQ+ 校准的查询侧反解
+
+```rust
+// 真实源码文件头注释（原文要点）：
+// 存储标量 = ||v|| / <u, x_hat> —— RaBitQ 式长度重归一化，在 SIMD 打分处乘回 -> <v,q> 无偏
+// u_calibrated[d] = (u_rot[d] + shift[d]) * scale_tq[d]
+// 查询侧：q_calib[d] = q_rot[d] / scale_tq[d]，再加 bias 修正 -<q_rot, shift>
+pub const VALIDATE_CHUNK: usize = 64 * 1024;  // 并行无效坐标扫描阈值，绑定层据此路由（#288）
+pub(crate) fn par_first_invalid_coord(values, dim, max_magnitude) -> Option<(usize,usize,f32)> {
+    values.par_chunks(VALIDATE_CHUNK).enumerate()
+        .filter_map(|(ci,chunk)| first_invalid_in_chunk(chunk,..).map(|j| ci*VALIDATE_CHUNK+j))
+        .min()
 }
 ```
 
-### 2. 搜索内核 `turbovec/src/search.rs`
-SIMD 评分，nibble-split LUT；过滤在 32-vector block 粒度短路：
+要点：`VALIDATE_CHUNK` 标了 `#[doc(hidden)]` 却**必须导出**——因为 Python 绑定要知道一次校验是否跨块（Issue #288），且测试要用它构造「真的跨两块」的输入，否则前提断言会退化成永真。源码注释明确说「A local copy in the test would make that premise assertion vacuous」——这是「测试完整性驱动 API 可见性」的范例。
+
+### 3) `turbovec/src/io_v7.rs` — 双槽 header + delta 描述符的崩溃安全 sync
 
 ```rust
-// 简化骨架（x86 AVX-512 VNNI 路径）
-unsafe fn score_block_avx512(lut: &[i16], codes: &[u8], allow: &Bitmask) -> Heap {
-    if allow.block_empty() { return Heap::skip(); }  // block 内无允许 slot → 短路
-    let acc = vnni_dot(lut, codes);                  // AVX-512 VNNI 点积
-    heap_insert(acc * len_renorm);                   // 6. 长度重归一化去偏
-}
+// 真实源码 doc（原文要点）：
+// 每次 sync = 一次写批次 + 一次 fsync，无数据/commit 顺序 barrier；
+// header 带 delta 描述符（materialized 单元清单 + appended range + CRC），
+// commit 先落盘是可“检测”而非被阻止 —— load 取通过 delta 校验的最新 header。
+// 删除以 redo op（绝对写）搭 commit 便车，下一次 sync 才 materialize，幂等且无 undo 区。
+let (mat, app, delta_crc) = delta;
+h.extend_from_slice(&(mat.len() as u32).to_le_bytes());
+for &b in mat { h.extend_from_slice(&(b as u32).to_le_bytes()); }
+h.extend_from_slice(&delta_crc.to_le_bytes());
 ```
 
-### 3. 增量持久化 `turbovec/src/io_v7.rs`
-`write`/`load` 整文件快照；`sync` 只写 diff、一次 fsync + 原子 rename：
+要点：唯一的例外是「被拒绝的 commit 后紧跟的新 sync」会开 repair barrier（先销毁旧 header 再 fsync），是全程唯一跑两次 barrier 的 sync——这种「例外优于统一」的诚实设计，比宣称「任意字节崩溃安全」更有参考价值。源码还记下 #483 的内存优化（pre-size vectors 避免 2× 膨胀）。
 
-```rust
-// 简化骨架
-pub fn sync(&mut self, path: &Path) -> io::Result<()> {
-    let diff = self.dirty.take();           // 自上次 sync 的变更
-    atomic_write(path, diff)?;              // fsync + rename，任意字节崩溃安全
-}
-```
+## 🌐 六、全网口碑画像（第三方具名来源）
 
-## 六、社区口碑
+- **Hacker News（302 分/33 评论，2026-08-18）**：https://news.ycombinator.com/item?id=49349898 。主贴「4GB/10M」引爆；但高热评论指向「FAISS 早已不是 SoTA」（ann-benchmarks）与「usearch 缺席基准」「Qdrant 已集成 TurboQuant 数月」，并质疑 README 像 AI 生成（'vibe coded slop'）、commit 里有可疑 co-author。反方认为「只因为用 AI 就开喷没建设性」。亦有评论援引 TurboQuant 的 OpenReview 学术诚信争议（https://openreview.net/forum?id=tO3ASKZlok）与 RaBitQ（https://github.com/VectorDB-NTU/RaBitQ-Library）作为「更成熟替代」。以上均为社区观点，非定论。
+- **MrKeyoor 沙箱实测（2026-12-06）**：https://mrkeyoor.com/repos/turbovec 。Rust 347/347 测试通过（665s）、uv 安装 1.3s，但**未改动的 Python quickstart 因缺少 `embeddings.npy` 直接失败**，检索环节从未端到端跑通；评分 Setup 3/5、Docs 3/5、Community 5/5。结论：需要共享向量服务/复制/图索引/精确 float32 时换工具。
+- **satyajit.si 第三方基准解读**：https://ai.satyajit.si/articles/turbovec 。OpenAI 1536/3072 维下 recall@1 全面领先或追平 FAISS PQ（2-bit 最高 +1.9pp）、ARM 快 12–19%；但 **x86 2-bit 落后几个百分点、GloVe d=200 2-bit 落后 0.06pt**，并强调它是 flat exhaustive scan，「不是十亿级图索引」。
+- **Heatdrop / GhTrends**：https://heatdrop.ai/repo/RyanCodrai/turbovec 、https://www.ghtrends.dev/zh/RyanCodrai/turbovec 。复述并交叉确认 x86 多线程 2-bit 落后 2–4%；GhTrends 另提 LUT 打分内核在低维 4-bit 时 recall@1 比精确计算低约 1.4pp。
+- **一手 Issue（真实用户数据，最硬口碑）**：#572（https://github.com/RyanCodrai/turbovec/issues/572）——真实目录检索 14,842 文档：4-bit recall@10=0.9667、~0.4ms、6.6× 压缩；2-bit recall@10=0.8833。但**元数据 JSONL sidecar 6.38MB 反超 3.47MB 索引（1.84×）**，且小 n 有未文档化的 ~450KB 固定文件开销。#569——1.1.2 staged 4-bit 路由下 `prepare()` 后并发 `search()` 死锁（OnceLock::get_or_init + rayon）；#561——请求移除 bit_width=3（存进 4-bit 字段、是更差的 4-bit）。这些是 README 绝不会写的一手信号。
 
-- **arXiv 背书**：实现 ICLR 2026 论文 TurboQuant（Google Research），学术可信度强。
-- 工程严谨度极高：大量 `tests/`（adversarial_durability 系列、`calibration_bounds`、`codebook_determinism`、`concurrent_search`、`kernel_correctness`、`input_validation` 等）；CI 用 `encode_hash` 在矩阵所有 OS 上校验跨平台字节一致性。
-- 基准透明：所有数字来自 `benchmarks/suite/`（真实 embedding + FAISS 对照 + 固定环境），JSON 原始结果全公开，并**明确说明更强 baseline（FAISS IndexPQ LUT256）**而非论文里自定义 u8-LUT——诚实度高于多数"吊打 FAISS"项目。
-- PyPI（`turbovec`）+ crates.io（`turbovec`）双分发，框架集成文档齐全（langchain/llama_index/haystack/agno）。
-- 数据不可用：GitHub Discussions/Issue 具体口碑数字本次未抓取，未编造。
+## ⚔️ 七、竞品对比（第三方口径 + 一手实测）
 
-## 七、竞品对比 + 核心研判
+| 维度 | turbovec | FAISS IndexPQ/FastScan | Qdrant | USearch |
+|---|---|---|---|---|
+| 训练阶段 | ❌ 无（数据无关量化） | ✅ 需 train PQ | 部分 | ❌ 无（HNSW） |
+| 形态 | 进程内库（Rust/Python） | 库 | 服务（REST/gRPC） | 库 |
+| 高维 recall@1 | 领先/追平（+0.8~1.9pp @2/4bit） | 基准 | 已集成 TurboQuant | 未进对比基准 |
+| x86 2-bit | 落后 2–4% | 领先 | — | — |
+| 搜索结构 | flat 穷举（百万级最佳） | 多种（Flat/IVF/PQ/HNSW） | 图+量化 | HNSW |
+| 功能 | 过滤短路/增量 sync/气隙 | 生态最全 | 复制/多租户/payload 查询 | 快、轻量 |
 
-| 维度 | turbovec (TurboQuant) | FAISS IndexPQFastScan | hnswlib / HNSW | LanceDB |
-|------|----------------------|----------------------|----------------|---------|
-| 训练阶段 | ❌ 无 | ✅ 需 train | ❌（但需建图） | 部分 |
-| 内存压缩 | 16×(2-bit) | 类似 PQ | 高（图） | 中 |
-| 搜索速度 | **3.4×@4bit vs FAISS** | 基准 | 快但占内存 | 中 |
-| 增量摄入 | ✅ O(1) add/remove | repack 慢 | 需重建部分 | 中 |
-| 本地/气隙 | ✅ 纯本地 | ✅ | ✅ | ✅ |
+**核心研判**：turbovec 的价值不在「比 FAISS 绝对快」，而在「几百万级、需常驻内存且实时更新、又不想维护训练流水线」这一细分里，用零训练 + 8/16× 压缩 + 可气隙 + 过滤内核短路打出组合拳。风险有三：其一，**flat scan 的天花板**决定它进不了十亿级（HN 与 satyajit.si 均点明）；其二，**x86 2-bit 与低维的确定性落后**说明「全面超越 FAISS」是过度宣称；其三，**工程成熟度早期**——Python quickstart 跑不通、并发死锁 #569、元数据 sidecar 反超索引 #572，加上社区对 README「AI slop」与论文学术诚信的质疑，采纳前必须用自己的语料做 recall/延迟基线（这也正是 MrKeyoor 与 #572 作者的做法）。
 
-**核心研判**：
-- **优势**：数据无关量化消除训练门槛、SIMD 内核全面超 FAISS、增量 sync 崩溃安全、过滤内核短路——四项叠加对"持续增长 + 隐私 + 低延迟"RAG 极具吸引力；基准诚实。
-- **风险**：① 仍偏早期（框架 drop-in 刚起步，生态不及 FAISS/LanceDB）；② 依赖 TurboQuant 论文假设，极低维（GloVe d=200）2-bit 仍略逊 FAISS，需 TQ+ 校准补偿；③ 高维稠密检索 recall 在 k 增大才到 1.0，浅 k 有微小 recall 折损。
-- **趋势**：本地/隐私 RAG 兴起，"训练免、增量、可气隙"的量化索引会吃下 FAISS 不愿覆盖的长尾；与 LangChain 等 drop-in 集成是正确增长策略。
-- **启发**：做向量检索时，「用随机旋转把输入变成已知分布 → 用数学算最优码本 → 长度重归一化去偏」这条"数据无关量化"链路，是解决"训练阶段是部署摩擦源"的优雅答案。
+## 📂 八、关键文件路径速查
 
-## 八、关键文件路径速查
+- `turbovec/src/search.rs` — SIMD 打分内核 + 单查询并行门控 + mask block 短路（本次独家）
+- `turbovec/src/encode.rs` — 编码六步 + TQ+ 校准 + `VALIDATE_CHUNK`（本次独家）
+- `turbovec/src/io_v7.rs` — 双槽 header + delta CRC 的崩溃安全 sync + redo op（本次独家）
+- `turbovec/src/codebook.rs` — Lloyd-Max 码本
+- `turbovec/src/id_map.rs` — IdMapIndex swap-remove O(1) 删除
+- `turbovec-python/src/lib.rs` / `par_copy.rs` — maturin 绑定
+- `benchmarks/suite/` + `benchmarks/results/*.json` — 全部基准脚本与原始数据
+- `tests/adversarial_durability*.rs` / `codebook_determinism.rs` / `kernel_correctness.rs` — 崩溃与内核正确性测试
+- 一手 Issue：#572（真实元数据/回收数据）、#569（并发死锁）、#561（bit_width=3 无意义）
 
-- `turbovec/src/encode.rs` — 编码主流程（归一化→旋转→校准→量化→打包）
-- `turbovec/src/rotation.rs` — 随机正交矩阵
-- `turbovec/src/codebook.rs` — Lloyd-Max codebook（数学一次性算最优分桶）
-- `turbovec/src/pack.rs` — 位打包（2/4-bit）
-- `turbovec/src/search.rs` — SIMD 评分内核（NEON/AVX-512 VNNI/AVX2/scalar，nibble LUT + 过滤短路）
-- `turbovec/src/io.rs` / `io_v7.rs` — 整文件 `write/load` 与增量 `sync`（v7，崩溃安全）
-- `turbovec/src/id_map.rs` — `IdMapIndex`（稳定 uint64 外部 id，O(1) remove）
-- `turbovec/src/convert.rs` / `error.rs` / `warning.rs` / `lib.rs`
-- `turbovec-python/src/lib.rs` / `par_copy.rs` / `build.rs` — maturin Python 绑定
-- `benchmarks/suite/` — 所有公开基准脚本（speed/recall/compression）；`benchmarks/results/*.json` 原始数据；`benchmarks/create_diagrams.py` 出图
-- `examples/` — `insert_bench.rs`（优化内循环筛选）、`encode_hash.rs`（跨平台字节一致性）、`kernel_roofline*.rs` / `probe_*.rs`（SIMD 探针）
-- `tests/` — `adversarial_durability*.rs`、`calibration_bounds.rs`、`codebook_determinism.rs`、`concurrent_search.rs`、`kernel_correctness.rs`、`input_validation*.rs`
-- `docs/api.md` / `docs/integrations/{langchain,llama_index,haystack,agno}.md` — API 与框架集成文档
-- `Cargo.toml` / `.cargo/config.toml`（x86-64-v2 基线 + 运行时 feature 选路）
+## 🧪 研究方法与数据来源
+
+gh contents API 实读 `search.rs`/`encode.rs`/`io_v7.rs` 真实源码；gh issues API 抓取 #572/#571/#569/#562/#561；WebSearch 交叉 Hacker News #49349898、MrKeyoor、satyajit.si、Heatdrop、GhTrends 第三方实测；论文争议引用 OpenReview 页面（社区指控，非本调研结论）。所有第三方数字均标注来源与立场，未编造基准数字。
