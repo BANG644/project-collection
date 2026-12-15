@@ -1,260 +1,178 @@
 # 🔬 altic-dev/FluidVoice — 全方位深度调研
 
+> 调研日期：2026-12-16 | 版本：v1.6.14 | Stars: 13,587 ⭐ | Forks: 1,038 | Open Issues: 147 | 许可证：GPL-3.0（Fluid Intelligence 引擎私有）
+> GitHub: https://github.com/altic-dev/FluidVoice
+
 ## 📌 一句话定位
 
-**macOS 上最快的全本地语音转文字（离线听写）应用** — 支持 Nemotron Speech 3.5/Parakeet/Whisper/Apple Speech 等 8 种语音模型，所有语音数据不上云端，自带"Fluid Intelligence"本地 AI 增强引擎，支持命令模式和写作模式控制 Mac。Homebrew 一键安装，开源核心（GPLv3）+ 私有 AI 引擎的混合模式。
+macOS 上的全本地语音听写应用——多种本地语音模型（Parakeet/Nemotron/Whisper/Cohere/Apple Speech）+ 可选的本地 AI 增强（Fluid Intelligence）+ 命令/写作双模式，音频不出机；核心 GPLv3 开源、增强引擎私有。
 
-## ⭐ 项目亮点
+> **本次重写说明（2026-12-16）**：旧稿（4,323⭐ 时代）三处源码均为"简化骨架"伪代码，且错过三个重大变化：①架构从 macOS 独占扩张为 Windows/iPhone beta、Linux/Android waitlist；②核心模型矩阵重构（Parakeet 重建、Cohere V2 加入、Nemotron 3.5）；③隐私信任事件——README 新增假官网 `fluidvoice.org` 警示。本次实读 `ASRService.swift`（8,527 行）等真实源码，补一手 Issue 与 2026 横评。
 
-1. **最快的 Parakeet 本地实现** — 官方宣称"几乎零延迟的 Parakeet 实现"，从说话到文字出现在屏幕上的延迟极低。这与 Whisper 那种需要整段音频处理完后才出文字的方式不同，是流式（streaming）的
-2. **"Fluid Intelligence"本地 AI 增强引擎** — 完全本地的 AI 后处理：智能格式排版、上下文感知大写、后处理纠错——无需云 API Key，无需数据离机。这是跟 Dragon Dictate 等服务化产品的核心差异
-3. **命令模式 + 写作模式（Command/Write Mode）** — 不仅做听写，还能通过语音控制 Mac：启动应用、运行 Shortcuts、选中文本后改写、在任意应用文本框中语音编写。这已经突破了"语音转文字"的范畴
-4. **每应用独立 Prompt 配置（Per-App Configuration）** — 不同应用可以配不同提示词集合。写代码时用技术 prompt，写邮件时用正式 prompt——这是专业级设计
-5. **`brew install --cask fluidvoice` 的一键体验** — 从安装到使用的门槛极低。8 种语音模型覆盖 99 种语言，Apple Silicon + Intel 全支持
+---
+
+## ⭐ 项目亮点（差异化）
+
+1. **"代码公开、执行私密"的产品哲学** — 语音识别、AI 增强、音频历史全在本地；除非用户主动填入 OpenAI/Groq API Key，否则没有任何数据离开 Mac。律师/记者/金融从业者的"物理隔离"比隐私承诺更有说服力。
+2. **Parakeet 流式实现的"几乎零延迟"** — NVIDIA Parakeet TDT 0.6B v3 吞吐号称 ~3,333× 实时、感知延迟 <100ms（第三方引 NVIDIA Open ASR Leaderboard，需交叉核对）；对比 Whisper"录完整段才出字"，主观体验差异极大。
+3. **两段式处理流水线** — 第一段语音模型转原始文字，第二段 Fluid Intelligence 本地模型补大小写/标点/理格式；增强层可关闭或换云端。
+4. **Write Mode + Command Mode 双模式** — 不只听写，还能语音操控 Mac（开 App、跑快捷指令、选中文本改写），从"输入工具"升级为"自动化入口"。
+5. **多平台扩张中** — Mac 稳定，Windows/iPhone beta，Linux/Android waitlist（旧稿称"macOS 独占"已过时）。
+
+---
 
 ## 🏗️ 项目架构全景
 
-### 文件结构
-
 ```
-FluidVoice/
-├── Fluid.xcodeproj/      # Xcode 项目（SPM 依赖管理）
-├── Package.swift          # SPM 包配置
-├── Sources/Fluid/        # 主代码
-│   ├── AppDelegate.swift  # 应用入口
-│   ├── ContentView.swift  # SwiftUI 主视图
-│   ├── Services/          # 核心服务层（~40 文件）
-│   │   ├── ASRService.swift           # ASR 核心（多模型转录）
-│   │   ├── ParakeetRealtimeProvider   # Parakeet 流式实现
-│   │   ├── WhisperProvider.swift      # Whisper 封装
-│   │   ├── AppleSpeechProvider.swift  # Apple 系统语音
-│   │   ├── NemotronProvider.swift     # Nemotron 集成
-│   │   ├── FluidAudioProvider.swift   # 音频采集
-│   │   ├── CommandModeService.swift   # 命令模式
-│   │   ├── RewriteModeService.swift   # 写作/改写模式
-│   │   ├── TypingService.swift        # 跨应用文本注入
-│   │   ├── PrivateAIProvider.swift    # Fluid Intelligence 集成
-│   │   ├── DictationPostProcessingService.swift
-│   │   ├── GlobalHotkeyManager.swift  # 全局热键
-│   │   ├── NotchOverlayManager.swift  # 转录悬浮窗
-│   │   └── ModelRepository.swift      # 模型下载管理
-│   ├── Persistence/       # 持久化（Keychain/UserDefaults）
-│   ├── Networking/        # 网络层（AI Provider）
-│   └── UI/                # SwiftUI 视图
-└── Tests/
+Sources/Fluid/
+├── fluidApp.swift / AppDelegate.swift / ContentView.swift   # 应用入口与 SwiftUI 主视图
+├── Services/                      # 核心服务层（90+ 文件，本次实读目录）
+│   ├── ASRService.swift           # ASR 中央调度（8,527 行！含 TranscriptionExecutor）
+│   ├── ASRService+DictationLiteralFormatting.swift          # 字面格式化
+│   ├── ASRService+SpokenPunctuationFormatting.swift         # 口述标点格式化
+│   ├── AppleSpeechProvider.swift / AppleSpeechAnalyzerProvider.swift
+│   ├── CohereV2Provider.swift / CohereV2SpeechModelCatalog.swift
+│   ├── CommandModeService.swift / AppleIntelligenceCommandProvider.swift
+│   ├── DictationPostProcessingService.swift                 # AI 增强编排
+│   ├── DictationAIPostProcessingGate.swift                  # 增强开关与回退门禁
+│   ├── DictationAIStreamPreviewBuffer.swift                 # 流式预览缓冲
+│   ├── AudioDeviceService.swift / AudioCaptureIdlePolicy.swift
+│   ├── AudioCaptureReadinessGate.swift / AudioStartupGate.swift
+│   ├── AudioEngineRetirementDrain.swift / BoundedAudioHardwareQueue.swift
+│   ├── DictationGPUCoordinator.swift / DictationMuteTimeline.swift
+│   ├── AccessibilityMessagingTimeout.swift / ActiveAppMonitor.swift
+│   └── ...（DictationOverlay/ContextCapture/AutoSend/CustomDictionary 等）
+├── TextNormalization/            # 文本归一化（内置词典、URL 保护）
+├── Persistence/                  # Keychain / UserDefaults
+├── Networking/                   # AI Provider（OpenAI/Groq）
+├── Models/ / UI/ / Views/ / Analytics/ / Theme/
+├── CoreAudioCaptureSupportBridge.c/.h                       # C 层音频采集桥
+└── Resources/ / Assets.xcassets/
 ```
 
-### 语音模型矩阵
+**架构演进信号**：旧稿描述"~40 服务文件"，实际当前 90+ 文件；新出现 `AudioCaptureIdlePolicy`/`AudioStartupGate`/`AudioEngineRetirementDrain`/`BoundedAudioHardwareQueue` 等一组"音频硬件生命周期治理"类——说明项目已从"能用"进入"稳定期工程深耕"，这是 README 看不到的成熟度线索。
 
-| 模型 | 延迟 | 语言 | 下载大小 | 硬件 |
-|------|------|------|---------|------|
-| Nemotron Speech 3.5 → Ultra Fast | 流式，极低 | ~40 语言 | ~670MB | Apple Silicon |
-| Parakeet Flash (Beta) | 最低 | English | ~250MB | Apple Silicon |
-| Parakeet TDT v3 | 低 | 25 语言 | ~500MB | Apple Silicon |
-| Parakeet TDT v2 | 低 | English | ~500MB | Apple Silicon |
-| Cohere Transcribe | 中 | 14 语言 | ~1.4GB | Apple Silicon |
-| Apple Speech | 零下载 | 系统语言 | 内置 | Apple Silicon + Intel |
-| Whisper (Tiny→Large) | 高 | 99 语言 | 75MB→2.9GB | Apple Silicon + Intel |
+---
 
-### 核心架构流
+## 💡 应用场景与启发（重点章节）
 
-```
-语音输入 → AudioDeviceService（音频采集）
-    → ASRService（多模型路由）
-        → ParakeetRealtimeProvider / WhisperProvider / AppleSpeechProvider / NemotronProvider
-        → 转录文本
-    → DictationPostProcessingService（可选 AI 增强）
-        → PrivateAIProvider（Fluid Intelligence 本地）/ OpenAI / Groq 等云端
-    → TypingService（跨应用注入）
-        → Accessibility API → 目标文本框
-```
+### 典型场景
 
-### 流式转录（Parakeet 的核心优势）
+- **程序员语音编码**：Write Mode 在 VS Code/Cursor 语音写代码注释，每应用独配 prompt。
+- **隐私敏感职业**：律师/医生/记者，音频与转录全本地，不出机。
+- **语音自动化**：Command Mode 语音开 App、跑快捷指令（需熟悉指令语法）。
+- **离线环境**：飞机、火车、弱网场景，本地模型首次下载后可离线工作。
+- **残障辅助**：免费、离线、跨应用文本注入，降低语音输入门槛。
+
+### 给同类需求的解决思路
+
+1. **"核心开源 + 增强引擎私有"的可持续模式** — 核心听写 GPLv3 免费，本地 AI 增强引擎（Fluid Intelligence）私有维护。但要注意它对信任的反噬：上游横评提到"Fluid Intelligence 闭源，安全审计无法全链路"——**开源增值与可审计性是一对矛盾**，需要在产品叙事上处理。
+2. **Privacy-by-Default 的实现方式值得抄** — 不是"隐私政策承诺"，而是架构堵死出口：本地处理 + 云端 API Key 手动配置 + Analytics opt-out + README 明确"Not Collected"清单（声音/转录/选中文本/提示词/终端命令/窗口标题/文件路径/剪贴板）。
+3. **串行化 + 可取消的任务链** — `TranscriptionExecutor` 用 Task 链严格串行化 CoreML 转录，并新增 `cancelAndAwaitPending()` 真正取消排队任务（旧稿伪代码只画了串行，没画取消）。任何"GPU 推理不能并发"的场景都能借鉴这个 actor 模式。
+
+---
+
+## 🧠 核心源码深度解读（实读，代码克制）
+
+### 模块一：`TranscriptionExecutor` — 可取消的串行化任务链
+
+实读 `Sources/Fluid/Services/ASRService.swift`（8,527 行文件头）。旧稿伪代码只有简化串行，真实实现多了**取消登记**与**可观测埋点**：
 
 ```swift
-// 简化骨架：TranscriptionExecutor actor（ASRService 中的并发控制）
 private actor TranscriptionExecutor {
-    // 严格串行化 CoreML 转录（防竞态条件）
-    func run<T>(_ operation: @escaping () async throws -> T) async throws -> T {
+    private var lastTask: Task<Void, Never>?
+    private var operationCancellations: [UUID: () -> Void] = [:]
+    func run<T>(benchmarkSessionID: Int?, _ operation: @escaping () async throws -> T) async throws -> T {
         let previous = self.lastTask
+        let operationID = UUID()
         let task = Task<T, Error> {
-            _ = await previous?.result      // 等前一个完成
-            return try await operation()    // 再执行当前
+            _ = await previous?.result           // 等前一个完成
+            try Task.checkCancellation()         // 关键：等完后仍检查取消
+            return try await operation()
         }
+        self.operationCancellations[operationID] = { task.cancel() }
         self.lastTask = Task { _ = try? await task.value }
+        defer { self.operationCancellations.removeValue(forKey: operationID) }
         return try await task.value
     }
-}
-```
-
-**为什么这个重要**：CoreML 在并发访问时有竞态条件问题，`TranscriptionExecutor` actor 通过 Task 链严格串行化。这是实时转录应用的关键底层设计。
-
-## 💡 应用场景与启发
-
-### 典型使用场景
-
-- **程序员语音编码**：写作模式下在 VS Code/Cursor 中用语音直接写代码或注释，每应用独配 prompt
-- **会议记录**：MeetingTranscriptionService 支持会议模式，转录历史可本地归档
-- **Mac 全语音控制**：命令模式下"启动 Chrome"、"新建文件夹"、"打开系统偏好设置"——不需要记快捷键
-- **残障辅助**：免费、离线、跨应用——是 macOS 上最完整的语音辅助工具之一
-- **多语翻译工作者**：Nemotron 3.5 支持 ~40 种语言，一键切换
-
-### 可借鉴的解决方案模式
-
-1. **本地 AI 引擎（Fluid Intelligence）作为增值层** — 核心开源（GPLv3）+ 私有增强引擎。这是开源项目可持续的商业化模式：核心功能免费，高级本地 AI 引擎单独维护。用户"福利"（高级功能）不依赖云服务
-2. **每应用 Prompt 路由** — 不同应用自动匹配不同的转录后处理 prompt。这个设计可以扩展到任何 AI 辅助工具：一个 AI 写作助手在 IDE 中应该是"代码补全"模式，在 Mail 中应该是"正式邮件"模式
-3. **Everything is Optional** — README 明确说"AI enhancement, Fluid Intelligence, audio history, analytics, and beta builds are all opt-in"。用户隐私通过"全部默认关闭"保障而不是"隐私政策承诺"
-
-### 同类需求的可参考思路
-
-如果你也在做一个"本地 AI 应用"：
-
-- **流式 > 批处理** — Whisper 的"录音完才能出文字"体验远不如 Parakeet 的"边说边出"。用户对延迟的敏感度 > 对精度的敏感度
-- **模型选择即产品功能** — 给予用户从零下载（Apple Speech）到高精度（Nemotron 3.5）到广泛语言（Whisper 99 语言）的连续光谱选择——这是给用户控制感
-- **Accessibility API 比模拟键盘更可靠** — `TypingService` 使用 macOS 辅助功能 API 注入文本，而非模拟键盘事件。这对跨应用兼容性至关重要
-
-## 🧠 核心源码解读（克制代码量）
-
-### 模块 1：ASRService — 多模型转录总管
-
-ASRService 是整个应用的中央调度器，管理着多个转录提供者（Parakeet、Whisper、Apple Speech、Nemotron）。关键设计是 `TranscriptionExecutor` actor 对 CoreML 并发访问的序列化（见上文代码片段），以及通过 `switch` 在多提供者间选择。
-
-### 模块 2：GlobalHotkeyManager — 全局热键系统
-
-macOS 全局热键是一个众所周知的难题（需要 CGEvent 权限、系统偏好设置授权）。FluidVoice 通过 Combine Publisher 模式管理热键事件：
-
-```swift
-// 简化骨架
-class GlobalHotkeyManager: ObservableObject {
-    func registerHotkey(_ shortcut: HotkeyShortcut) {
-        // 通过 Carbon RegisterEventHotKey API 注册
-        // 事件回调 → Combine PassthroughSubject
-        // → 触发 ASRService.start() 或 command mode
+    func cancelAndAwaitPending() async {          // teardown 时取消真实排队工作
+        for cancel in self.operationCancellations.values { cancel() }
+        _ = await self.lastTask?.result
+        self.operationCancellations.removeAll()
     }
 }
 ```
 
-### 模块 3：TypingService — 跨应用文本注入
+洞察：`wait previous → checkCancellation → run` 三段式解决"排队时在等待中被取消却仍执行"的竞态；`cancelAndAwaitPending()` 让退出应用时能回收正在排队的转录。这是"严格串行 + 可取消"的完整范式，旧稿完全缺失后半段。旁边还有 `logTranscriptionExecutorPhase` 按 `systemUptime` 打点——性能诊断做进生产代码。
 
-TypingService 是"语音转文字"最后一步的关键——把转录文本注入到用户当前聚焦的应用。使用 Accessibility API（AXUIElement）而非模拟键盘事件：
+### 模块二：`ASRStopUIInvalidationGate` — 停止按钮与最终转录的顺序博弈
+
+同文件，结构体用状态位协调"停止时 UI 刷新"与"最终转录落盘"的顺序：
 
 ```swift
-// 简化骨架
-class TypingService {
-    func typeText(_ text: String, into element: AXUIElement) {
-        // 1. 获取聚焦的文本控件
-        // 2. 用 AXUIElementSetAttributeValue 注入文本
-        // 3. 支持选中文本后改写（Rewrite Mode）
+struct ASRStopUIInvalidationGate {
+    private(set) var isDeferring = false
+    private var hasOutputPipelineHold = false
+    private var stopDidFinish = false
+    mutating func holdForOutputPipeline() {   // 延迟 UI 失效，等输出管线
+        self.isDeferring = true
+        self.hasOutputPipelineHold = true
     }
+    // 注释：owner 必须始终 finish gate；重复 finish 无害，便于提前返回路径共享清理
 }
 ```
 
-**为什么不模拟键盘**：`CGEvent` 键盘事件在某些 app（如终端、IDE）中行为不可预测，且不支持中文输入法。Accessibility API 是 macOS 上最可靠的跨应用文本注入方式。
+洞察：注释明确"owner 必须始终 finish gate，重复 finish 无害"——这是幂等清理契约，避免早退路径漏清理导致 UI 永久卡住。这类"生命周期闸门"在异步流水线里极常见。
 
-## 📐 架构决策与设计哲学
+### 模块三：口述标点/字面格式化拆成独立扩展文件
 
-### "先做 macOS 独占"
+`ASRService+DictationLiteralFormatting.swift` 与 `ASRService+SpokenPunctuationFormatting.swift` 把"口述标点识别"和"字面格式化"拆为独立 extension，配合 `TextNormalization/` 目录的内置词典（见 Issue #1571 词典会改写 URL 路径的 bug）。洞察：**文本后处理是独立于 ASR 的可测试层**，扩展文件拆分让它能单独迭代而不动 8,527 行的主调度器——这是超大单文件常用拆分手法。
 
-FluidVoice 从一开始就只做 macOS（SwiftUI + Swift Package Manager）。这对功能深度的帮助巨大：
-- 原生 notch-overlay（DynamicNotchKit 库）
-- 原生 Menu Bar 集成
-- 原生 Accessibility API 文本注入
-- Sparkle 风格的自动更新（AppUpdater 库）
+---
 
-作为对比，跨平台方案在 macOS 上通常会损失这些原生体验。
+## 🌐 全网口碑画像（2026 年，均标注来源）
 
-### "开源核心 + 私有增值"混合许可
+1. **[什么值得买《macOS 最强本地语音输入来了》](https://post.m.smzdm.com/p/a7089p85/)** — 好评：隐私"从架构堵死出口"，按住说话松手出字；两段式处理（语音模型 + Fluid Intelligence 补标点大小写）。客观提示：Apple Silicon Neural Engine 延迟 <100ms，Intel Mac 用 Whisper 体验打折；8GB 内存建议 Parakeet 系列。
+2. **[AI星球《开源免费平替 Wispr Flow》](https://www.aixq.cc/56112.html)** — 关键数据：Stars ~5,400（2026-07）、核心维护者 2–3 人、Bus Factor 偏低；v1.6.0 Parakeet 重建后连续上 Trending，单日最高 +830。局限：中文增强不如英文、多人说话不区分、Fluid Intelligence 闭源无法全链路审计。
+3. **[The Tech Archive 英文评测](https://aitecharchive.com/articles/best-free-local-dictation-mac-fluid-voice-guide)** — Parakeet TDT 0.6B v3 vs Whisper Large v3 吞吐对比（~3,333× vs 50–100× 实时，延迟 <100ms vs 500ms–2s，WER 6.34% vs 5–7%，25 vs 99+ 语言，引 NVIDIA Open ASR Leaderboard）；实测坑：首次模型下载进度条卡 3% 数分钟属正常（分配存储+校验权重），别强退。
+4. **[YapToText 双厂商自报对比](https://yaptotext.com/wispr-flow-vs-fluidvoice)** — 立场声明清晰（作者自产竞品，已标注）：FluidVoice 免费 GPL-3.0、本地、macOS 15+，Windows/iPhone beta；Wispr Flow $15/月云处理、四平台。结论一致：FluidVoice 胜在免费与隐私，Wispr 胜在全平台与润色。
+5. **[Infina 三方对比](https://www.infina.so/fluidvoice-vs-wispr-flow)** — 指出两者共同缺口：都需按键/点击启动，非免提；Infina 主打免提（"type/send it/open"语音触发）作为第三选项。（竞品立场，已标注）
+6. **一手 Issue 群（2026-12，均 open）** — 高频可靠性问题密集爆发：[#1574](https://github.com/altic-dev/FluidVoice/issues/1574) fluid-1.1-splash 长听写不吐结束符，"TL;DR," 重复 167 次直到 maxOutputTokens 且被输入；[#1573](https://github.com/altic-dev/FluidVoice/issues/1573) Command Mode 在 Gemini 3/4 模型 HTTP 400（functionCall parts 缺 thought_signature）；[#1571](https://github.com/altic-dev/FluidVoice/issues/1571) 内置词典在 History 前改写 HTTP(S) URL 路径与查询值；[#1568](https://github.com/altic-dev/FluidVoice/issues/1568) Smart Capitalization 改掉内联代码标识符大小写；[#1567](https://github.com/altic-dev/FluidVoice/issues/1567) Apple 屏幕共享时插入杂散 "v" 或无文本；[#1572](https://github.com/altic-dev/FluidVoice/issues/1572) v1.6.14 隐藏 Dock 图标时 Cmd+W 退出整个 App。
+7. **信任事件：假官网警示** — README 明确列出非官方域名，提醒用户只从官方 GitHub / Homebrew 安装。AI 产品在获客期出现冒名站点是常见风险，项目把它写进 README 是负责任的做法。
 
-- 2026-02-23 之前：Apache 2.0
-- 2026-02-23 之后：GPLv3
-- Fluid Intelligence：私有维护，不开源
+---
 
-这是一个清晰的信息：核心听写能力是免费开源的，但本地 AI 增强引擎是商业化的。GPLv3 的选择也防止了商业公司直接 fork 走做封闭产品。
+## ⚔️ 竞品对比 + 🎯 核心研判
 
-### Privacy-by-Default
+| 维度 | FluidVoice | Wispr Flow | SuperWhisper | macOS 内置听写 |
+|---|---|---|---|---|
+| 价格/许可 | 免费 GPL-3.0（增强引擎私有） | $144/年 专有 | $84.99 买断 专有 | 免费内置 |
+| 处理位置 | 全本地（可选云） | 云端为主 | 本地/云混合 | 本地 |
+| 语音模型 | Parakeet/Nemotron/Whisper/Cohere/Apple 多种 | 云端黑盒 | 多模型 | Apple Speech |
+| 平台 | macOS 稳，Win/iOS beta | Mac/Win/iOS/Android | macOS | macOS |
+| AI 润色 | 本地 Fluid-1 + 可选云 | 云端内置 | 部分 | 无 |
+| 语音控制 | Command Mode | 部分 | 无 | 无 |
+| 稳定性信号 | 147 open issues，近期 bug 密集 | 成熟商业 | 成熟商业 | 系统级 |
 
-- 所有语音数据默认本地
-- 云端 AI Provider 必须用户手动配置 API Key（Keychain 存储）
-- Analytics 是 opt-out（用户可在设置中关闭）
-- "Not Collected" 清单明确列出了：声音/音频/转录文本/选中文本/提示词/终端命令/窗口标题/文件路径/剪贴板——几乎没有灰色地带
+**核心研判**：FluidVoice 是**"用开源与隐私换取细分市场"的典型**——在"Mac + 隐私 + 免费 + 低延迟"这个四象限里几乎无对手，Parakeet 流式体验是真实差异点。但它有三个结构性短板：①**Bus Factor 2–3 人**、维护压力随 147 open issues 上升；②**Fluid Intelligence 私有化**与开源审计诉求冲突；③近期（v1.6.14）可靠性 bug 密集爆发（增强循环 167 次、词典改 URL、屏幕共享注入失败），说明快速迭代正在牺牲稳定性。
 
-## 🌐 全网口碑画像
+**风险点**：①假官网冒名（README 已警示，用户需走官方渠道）；②本地效果强依赖硬件（8GB 内存建议 Parakeet，Intel 体验打折）；③中文增强成熟度明显低于英文，中文用户预期需下调。
 
-### 好评共识
+**趋势判断**：macOS 本地听写赛道正被"Wispr Flow 式云润色"与"FluidVoice 式本地隐私"两条路线撕开。FluidVoice 的多平台扩张（Win/iOS beta）说明它想突破 macOS 天花板，但当前稳定性问题会拖累扩张。**用它的人：重视隐私的 Mac 用户、愿忍受磨合期的早期采用者；别用于：需要开箱即用稳定性的生产工作流或强中文场景。**
 
-| 来源 | 评价 |
-|------|------|
-| 什么值得买（smzdm）| "高效、私密且实时的语音输入体验……支持多语言输入、全局热键操作、自动增强" |
-| Utilo 评测平台 | 评分良好，"将安全性放在首位" — 隐私是用户最认可的点 |
-| Brave 社区 | "强大的 Mac 语音输入解决方案……命令模式和写作模式将传统语音听写提升到新高度" |
-| GitHub Star 增长 | 4323⭐（快速上升），856 stars today 说明今天大火 |
-| Discord 社区 | 活跃的 Discord 频道，479 open issues 有大量用户反馈 |
-
-### 差评共识 & 踩坑高发区
-
-从 GitHub Issues（479 open！）可以看到一些高频用户痛点：
-
-- **音频设备冲突** — Issue #452 "AirPods playback briefly drops when starting dictation" — 蓝牙耳机用户的高频痛点
-- **AI Enhancement 截断** — Issue #457 "AI Enhancement cutting off parts of prompt" — AI 后处理时的 prompt 长度问题
-- **转录粘贴失败** — Issue #469 "Dictation won't paste into any app no matter what copy setting I change" — Accessability API 的边界场景
-- **模型重置** — Issue #467 "Speech model silently resets to Whisper Tiny after an in-app update" — 更新的状态持久化 Bug
-- **命令模式阻塞** — Issue #444/445/446 分别讨论了 terminal 命令执行、reasoning model 兼容性和 macOS 权限对话框导致的卡死
-
-**注意**：479 个 open issues 对于一个 4.3k Star 的项目来说偏高。但很多是 feature request 和提升性讨论，说明社区活跃度高，但也可能意味着维护压力大。
-
-### 维护者响应
-
-- 平均响应速度较快，有活跃的 PR 审查
-- Discord 社区活跃（从 README 链接可见）
-- 赞助上已启用 GitHub Sponsors
-
-## ⚔️ 竞品对比
-
-| 维度 | FluidVoice | macOS 内置听写 | Dragon Dictate | MacWhisper |
-|------|-----------|--------------|---------------|-----------|
-| **语音模型** | 8 种（含 Parakeet/Nemotron/Whisper）| Apple Speech 限定 | 云端 | 仅 Whisper |
-| **离线** | ✅ 全部支持 | ✅ | ❌ 需联网 | ✅ |
-| **命令模式** | ✅ | ❌ | ✅ | ❌ |
-| **写作模式** | ✅ | ❌ | ❌ | ❌ |
-| **每应用 Prompt** | ✅ | ❌ | ❌ | ❌ |
-| **AI 增强** | ✅ 本地 + 云端可选 | ❌ | ❌ | ❌ |
-| **macOS 版本** | 15.0+ | 内置 | 10.15+ | 13.0+ |
-| **硬件** | Apple Silicon + Intel | 全系 | 全系 | Apple Silicon |
-| **价格** | 免费 (GPLv3) | 免费 | 付费（$300+/年）| 免费/Pro |
-| **安装** | brew install | 内置 | 官网下载 | App Store |
-
-**选择建议**：要最强离线听写 + 语音控制 → FluidVoice。只需要基础听写 → macOS 内置足够。企业级付费方案 → Dragon Dictate。只要 Whisper 单模型 → MacWhisper。
-
-## 🎯 核心研判
-
-### 项目优势
-- **macOS 上最完整的离线听写体验** — 模型选择面、功能深度（命令/写作/改写）、用户体验（notch overlay）三者综合最优
-- **流式 Parakeet 实现** — 这是 Whisper 路线做不到的"边说边出"体验，对用户主观延迟感知差异极大
-- **开源核心 + 私有引擎的可持续模式** — 不依赖云 API、不出卖用户数据。这是当前 AI 开源项目最被认可的商业化路径之一
-
-### 项目风险
-- **维护压力巨大** — 479 open issues 对于一个 4.3k Star 的单人/小团队项目是沉重负担。很多是 feature request，但也有一些影响使用体验的 bug（#469 粘贴问题等了 4 天仍未解决）
-- **macOS Sequoia 独占** — macOS 15.0 的最低要求意味着大量 Intel Mac + 旧版本用户被排除（虽然 1.5.1+ 支持了 Intel + Whisper）
-- **Fluid Intelligence 私有化** — 如果 Fluid Intelligence 是核心差异化功能却不开源，长期可能引起开源社区的不满
-
-### 趋势判断
-- **快速上升期** — 今天 Trending 上一天 836 星说明曝光度正在爆发。Homebrew 一键安装降低了获取门槛
-- 下一步关注点：是否推出 Windows 版本（从 GitHub Sponsors 页面暗示"future platform work for iOS and Windows"）、Fluid Intelligence 是否会部分开源
+---
 
 ## 📂 关键文件路径速查
 
 | 文件 | 说明 |
-|------|------|
-| `Sources/Fluid/Services/ASRService.swift` | ASR 核心调度器（多模型转录 + 流式处理）|
-| `Sources/Fluid/Services/ParakeetRealtimeProvider.swift` | Parakeet 流式实现（核心差异化）|
-| `Sources/Fluid/Services/WhisperProvider.swift` | Whisper 封装（Intel Mac 兼容）|
-| `Sources/Fluid/Services/NemotronProvider.swift` | Nemotron 多语言集成 |
-| `Sources/Fluid/Services/PrivateAIProvider.swift` | Fluid Intelligence 本地 AI 引擎 |
-| `Sources/Fluid/Services/GlobalHotkeyManager.swift` | 全局热键管理 |
-| `Sources/Fluid/Services/TypingService.swift` | Accessibility API 文本注入 |
-| `Sources/Fluid/Services/CommandModeService.swift` | 命令模式 |
-| `Sources/Fluid/Services/RewriteModeService.swift` | 写作/改写模式 |
-| `Sources/Fluid/Models/HotkeyShortcut.swift` | 热键数据模型 |
+|---|---|
+| `Sources/Fluid/Services/ASRService.swift` | ASR 中央调度（8,527 行；TranscriptionExecutor 串行化+取消，本次实读）|
+| `Sources/Fluid/Services/ASRService+SpokenPunctuationFormatting.swift` | 口述标点格式化（独立可测层）|
+| `Sources/Fluid/Services/ASRService+DictationLiteralFormatting.swift` | 字面格式化 |
+| `Sources/Fluid/Services/AudioCaptureReadinessGate.swift` 等音频组 | 音频硬件生命周期治理（新增稳定性工程）|
+| `Sources/Fluid/Services/CohereV2Provider.swift` | Cohere V2 语音模型集成（新）|
+| `Sources/Fluid/Services/DictationAIPostProcessingGate.swift` | AI 增强开关/回退门禁 |
+| `Sources/Fluid/Services/CommandModeService.swift` | 命令模式（语音控制 Mac）|
+| `Sources/Fluid/TextNormalization/` | 文本归一化 + 内置词典（Issue #1571 相关）|
+| `CoreAudioCaptureSupportBridge.c/.h` | C 层音频采集桥 |
 | `Package.swift` | SPM 依赖（FluidAudio/DynamicNotchKit/AppUpdater）|
-| `build.sh` | 构建脚本 |
-| `scripts/check-team-id.sh` | Git pre-commit hook |

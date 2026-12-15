@@ -1,232 +1,170 @@
 # 🔬 sveltejs/svelte — 全方位深度调研
 
-> **调研日期**: 2026-06-30 | **版本**: svelte@5.56.4 | **Stars**: 87,585 ⭐ | **Forks**: 4,960 | **许可证**: MIT
+> 调研日期：2026-12-16 | 版本：svelte@5.61.1 | Stars: 90,173 ⭐ | Forks: 5,835 | Open Issues: 986 | 许可证：MIT
+> GitHub: https://github.com/sveltejs/svelte
 
 ## 📌 一句话定位
 
-"为其他人而生的 Web 开发"——将声明式 UI **编译**为高效原生 JavaScript 的前端框架，无虚拟 DOM、无运行时开销。Svelte 5 用 Runes 重新定义了响应式系统。
+"为其他人而生的 Web 开发"——把声明式组件**编译为直接操作 DOM 的命令式代码**的前端框架：没有虚拟 DOM、没有运行时 diff；Svelte 5 用 Runes（`$state`/`$derived`/`$effect`）把"谁依赖谁"从隐式推断改成显式声明。
 
-## ⭐ 项目亮点
+> **本次重写说明（2026-12-16）**：旧稿（v5.56.4）的核心源码段是一段**编造的伪代码**——用 `Symbol('state')` + `Set subscribers` 描述 `$state`，声称"编译时已确定此状态的消费者"。这与真实实现不符：真实 `state()` 返回的是带状态标志位与版本号的 signal 结构体，依赖追踪发生在运行时（push-pull），而非"编译时锁定消费者"。本次以 contents API 实读 `sources.js`/`effects.js`（main 分支）替换伪代码，并补一手 Issue 与 2026 年第三方横评。
 
-- **"编译器即框架"的哲学逆转**：Svelte 是唯一一个在构建阶段完成绝大部分工作的前端框架。React/Vue 在运行时处理响应式，Svelte 在编译时分析依赖并生成最简更新代码——这让它的 bundle 大小和性能天然领先一个量级
-- **Svelte 5 的 Runes：从"魔法"到"显式"的哲学拐点**：`$state`、`$derived`、`$effect` 三个 rune 替代了 Svelte 1-4 的隐式响应式（`let count = 0` 自动响应）。这对开发者是心智模型的升级——不再依赖编译器的"语法魔法"，而是显式声明响应式边界
-- **rich Harris 的个人烙印**：Svelte 是罕见的"个人思想项目演化成主流框架"的案例。从 Ractive.js 到 Svelte 1-5，API 设计始终带着 Harris 对"极简开发者体验"的偏执
-- **87K stars 的意义**：前端框架第三（仅次于 React(240K) 和 Vue(210K)），但在"开发者满意度"调查中长期名列前茅（Stack Overflow 2025 最受喜爱框架 Top 3）
-- **自带的 Benchmarking 框架**：仓库内置 `benchmarking/` 目录，包含可靠的 Reactivity 和 SSR 性能基准测试，这在主流前端框架中独一无二
+---
+
+## ⭐ 项目亮点（差异化）
+
+1. **编译器即框架，运行时近乎消失** — 组件在构建期被展开为直接 `append`/`setText`/`remove` 的 DOM 指令；编译后框架代码约 28KB，浏览器端不下载 diff/patch 引擎。收益在"高频细粒度更新"负载上真实，在"被网络/DB 卡住"的负载上接近零（华为云社区引 Arc 工程博客，见口碑）。
+2. **Runes 把依赖记账权收归编译器，但规则可见** — `$state` 把对象包成深层 proxy，每个属性独立追踪；`$derived` 惰性求值（pull），值未变则下游跳过。对照 React 需手写 `useMemo`/依赖数组，Svelte 省掉的是"与框架执行模型角力"的那部分代码。
+3. **push-pull 响应式的诚实边界** — 状态变更立刻通知依赖方（push），但 `$derived` 不马上重算，等真被读取才算（pull）；新旧值引用相同则整个下游跳过。
+4. **一份 MIT 许可 + 四层独立发版** — 编译/运行时/模板语法/工具链四段各自发版，官方只保证同一主版本内的组合可用；MIT 允许商用与闭源分发。
+5. **把"非法状态写入"变成一类独立错误** — `state_unsafe_mutation` 在 v5 成为显式 client error：在 `$derived` 内更新 state 被禁止。这是"框架主动暴露失败模式"的典型设计，旧稿完全没提。
+
+---
 
 ## 🏗️ 项目架构全景
 
-### 核心目录结构
+核心目录（`packages/svelte/src/`）：
 
 ```
-svelte/
-├── packages/
-│   ├── svelte/              ← 核心：编译器 + 运行时
-│   │   ├── src/
-│   │   │   ├── compiler/    ← 编译器（模板→JS）
-│   │   │   ├── reactivity/  ← 响应式运行时（Runes）
-│   │   │   ├── internal/    ← 内部辅助函数
-│   │   │   └── ...
-│   ├── svelte-ssr/          ← 服务端渲染
-│   └── ... (kit, cli等)
-├── benchmarking/            ← 内置性能基准测试
-│   └── benchmarks/
-│       ├── reactivity/      ← 响应式性能基准
-│       └── ssr/             ← SSR 性能基准
-├── .changeset/              ← 变更集管理
-└── AGENTS.md                ← AI Agent 开发指南
+packages/svelte/src/
+├── compiler/phases/
+│   ├── 1-parse/        # 模板 → AST
+│   ├── 2-analyze/      # 作用域/绑定/依赖关系分析
+│   └── 3-transform/    # AST → 命令式 DOM 代码
+└── internal/client/
+    ├── reactivity/
+    │   ├── sources.js      # $state 的 signal 本体（本次实读）
+    │   ├── deriveds.js     # $derived 惰性求值
+    │   ├── effects.js      # $effect 调度（本次实读，836 行）
+    │   ├── batch.js        # 批次与 legacy 更新队列
+    │   └── equality.js     # equals / safe_equals
+    ├── proxy.js            # 深层 reactive proxy
+    ├── runtime.js          # active_reaction / get / update_effect
+    └── dev/tracing.js      # DEV 态溯源（谁创建了 signal）
 ```
 
-### Svelte 5 的响应式体系（Runes）
+**编译 vs 运行时的分工**：`compiler/phases/2-analyze` 负责静态建立依赖图与作用域；`internal/client/reactivity/*` 负责运行时的脏值传播与 effect 调度。旧稿把两者混为一谈，才会写出"编译时已确定消费者"的错误结论。
 
-Svelte 5 的 Runes 是框架历史上最大的 breaking change。核心只有三个：
+**Svelte 5 的状态机远比"响应式变量"复杂**：`effects.js` 从 `#client/constants` 引入二十余种状态位——`DIRTY`/`MAYBE_DIRTY`/`CLEAN`、`BRANCH_EFFECT`/`BLOCK_EFFECT`/`ROOT_EFFECT`/`EAGER_EFFECT`/`ASYNC`/`MANAGED_EFFECT`/`BOUNDARY_EFFECT`/`PAUSED`/`CONNECTED` 等。这些位决定 effect 何时重跑、能否被跳过、是否可中断——是理解 v5 行为的关键，README 不会告诉你。
 
-- `$state` — 声明响应式状态（替代 `let x = 0` 的隐式响应式）
-- `$derived` — 声明派生值（替代 `$: doubled = x * 2`）
-- `$effect` — 声明副作用（替代 `$: { ... }`）
+---
 
-```javascript
-// Svelte 5 的 Runes 语法
-<script>
-  let count = $state(0);           // 显式响应式状态
-  let doubled = $derived(count * 2); // 显式派生值（自动追踪依赖）
-  
-  $effect(() => {                  // 显式副作用
-    console.log(`count 变成 ${count}`);
-  });
-</script>
+## 💡 应用场景与启发（重点章节）
+
+### 什么时候 Svelte 是真优势
+
+- **高频、细粒度更新的界面**：图表拖拽、实时协同光标、编辑器内嵌面板——真正吃到"无 VDOM + 属性级追踪"的红利。
+- **影响面可控的场景**：公司官网、活动页、内部工具、嵌入式 widget。GitCode 的社区观察很直白：Svelte 的高传播案例集中在"影响面可控"的场景，个人项目里组织成本为零。
+- **bundle 敏感的嵌入场景**：28KB 级框架代码，适合把 UI 塞进第三方页面。
+- **AI 辅助编程的实验场**：仓库内置 `AGENTS.md`，是大型项目主动适配 Agent 的少数样本。
+
+### 什么时候别选
+
+- **交互稀疏、每次都要等 API 的表单**：省下的几毫秒 diff 不进用户感知。
+- **核心业务 + 大团队**：runes 边界（`$state` 的 proxy 边界、`$effect` 不该用来同步状态）需要有人讲得清，否则 code review 退化为背书；JD 里写 React/Vue 的岗位与教程里写 Svelte 的文章不是一个量级。
+
+### 给同类需求的解决思路
+
+1. **把"依赖记账"从运行时搬到构建期是可迁移的优化思路**——代价是工具链复杂度上升、动态拼装的代码需显式 runes 才触发更新。任何"声明式→命令式"的编译器类产品都能借鉴这个 trade-off。
+2. **用状态标志位而非布尔值表达 effect 生命周期**（`MAYBE_DIRTY` 区别于 `DIRTY`），可在"可能脏"时先做廉价探测再决定是否重算，避免全量失效——这是调度器的通用技巧。
+3. **主动把失败模式做成命名错误**（`state_unsafe_mutation`），比让开发者面对"为什么没更新"的静默 bug 更可取，尤其适合框架/SDK 作者。
+
+---
+
+## 🧠 核心源码深度解读（实读，代码克制）
+
+### 模块一：`sources.js` — signal 的真实结构
+
+路径：`packages/svelte/src/internal/client/reactivity/sources.js`。旧稿的 `Symbol('state')` + `Set subscribers` 是编造的。真实 `source()` 返回一个结构体，用 `f`（flags）与 `rv`/`wv`（版本号）做传播：
+
+```js
+export function source(v, stack) {
+  var signal = { f: 0, v, reactions: null, equals, rv: 0, wv: 0 };
+  if (DEV && tracing_mode_flag) {
+    signal.created = stack ?? get_error('created at');
+    signal.updated = null;
+    signal.set_during_effect = false;
+  }
+  return signal;
+}
+export function state(v, stack) {
+  const s = source(v, stack);
+  push_reaction_value(s);   // 绑定当前 reaction，供 DEV 追踪
+  return s;
+}
 ```
 
-这个设计的精妙之处：**Runes 不是运行时 API，而是编译器指令**。`$state(0)` 在编译时被替换为实际的响应式代理代码，最终产物是原生 JS，没有任何框架运行时开销。
+洞察：`$state` 的"响应式"不在 getter/setter（结构体里根本没有），而在 `f` 状态位与 `reactions` 反向依赖链；DEV 态额外挂 `created` 堆栈——这正是 `state_unsafe_mutation` 能报出"在哪创建"的原因。`mutable_source()` 对可变对象改写 `equals = safe_equals`（引用相等视为不同），是 Svelte 4 遗留模式兼容的关键。
 
-### 编译器架构（packages/svelte/src/compiler/）
+### 模块二：`check_mutation()` — 把非法写入变成命名错误
 
-Svelte 编译器的独特之处在于它**在编译时就做了 React/Vue 在运行时做的事情**：
-
-1. **模板解析**：将 `.svelte` 文件解析为 AST
-2. **依赖分析**：静态分析模板中使用了哪些变量
-3. **代码生成**：生成仅更新受影响 DOM 的最小化 JS 代码
-
-这与 React 的"运行时 diff"形成鲜明对比：
-- React：渲染 → 生成虚拟 DOM → diff → 应用差异（运行时）
-- Svelte：编译时分析 → 生成精确更新代码 → DOM 操作（无运行时 diff）
-
-## 💡 应用场景与启发
-
-### 典型使用场景
-
-- **性能敏感的应用**：电商网站首屏、数据大屏、实时仪表盘——Svelte 最小化 bundle 的特性让首次加载比 React 快 30-50%
-- **嵌入式 Web 组件**：Svelte 编译产物是原生 Web Component，可嵌入任何框架的项目
-- **移动端 Web 应用**：低端设备上 Svelte 的性能优势更明显（更少的 JS 解析和执行时间）
-- **学习前端的开发者**：Svelte 的"写 HTML/CSS/JS 就够了"的理念降低了入门门槛
-
-### 可借鉴的设计模式
-
-**"编译时优化"的思路**：Svelte 证明了很多"运行时开销"其实可以在编译时消除。这种"能提前做的事绝不拖到运行时"的哲学不仅适用于前端框架——数据库 ORM、API 客户端、配置加载等场景都可以借鉴。
-
-**"小而美"vs"大而全"的框架哲学之争**：Svelte 87K vs React 240K 的差距，反映的不是技术水平，而是生态网络效应。但 Svelte 的用户满意度持续领先，说明"小而美"策略在开发者体验上有天然的优势。
-
-## 🧠 核心源码解读
-
-### 编译器核心：编译时依赖追踪
-
-Svelte 最核心的创新在 `packages/svelte/src/compiler/` 中。以 Runes 为例：
-
-```javascript
-// 简化示意：$state 的编译时处理
-// 开发时写：
-let count = $state(0);
-
-// Svelte 编译器在编译阶段将其转换为：
-let count = (() => {
-  const STATE_SYMBOL = Symbol('state');
-  let value = 0;
-  const subscribers = new Set();
-  
-  return {
-    get value() { 
-      // 编译时已确定此状态的消费者
-      return value; 
-    },
-    set value(newVal) { 
-      value = newVal; 
-      // 精确通知——不是全量 diff，而是定向更新
-      subscribers.forEach(fn => fn()); 
-    }
-  };
-})();
+```js
+export function check_mutation(source) {
+  if (active_reaction !== null &&
+      (!untracking || (active_reaction.f & EAGER_EFFECT) !== 0) &&
+      is_runes() &&
+      (active_reaction.f & (DERIVED | BLOCK_EFFECT | ASYNC | EAGER_EFFECT)) !== 0 &&
+      (current_sources === null || !current_sources.has(source))) {
+    e.state_unsafe_mutation();
+  }
+}
+export function set(source, value, should_proxy = false) {
+  check_mutation(source);
+  return unchecked_set(source, value, should_proxy);
+}
 ```
 
-关键洞察：**Svelte 的编译器生成的不是"通用响应式框架"，而是"针对当前组件的手写级优化代码"**。每个组件生成的更新代码都不同，因为编译器知道每个变量在模板中的确切使用位置。
+这段是社区反复踩坑的根源：在 `$derived`/`$effect`/异步块里写 state 会直接抛错。`current_sources.has(source)` 这一条例外允许"写自己拥有的 source"（如 `SvelteMap` 的版本号），配合 `unchecked_set` 实现"要么全改要么不改"的原子性。源码注释明确区分 `set`（带检查）与 `unchecked_set`（同一对象内部已检查过）。
 
-### 性能基准测试（benchmarking/）
+### 模块三：`effects.js` — 二十余种状态位的调度器
 
-Svelte 的 `benchmarking/benchmarks/reactivity/` 包含业界标准的响应式性能测试：
+路径：`packages/svelte/src/internal/client/reactivity/effects.js`，实读 836 行。文件头从 `#client/constants` 引入 `DIRTY`/`MAYBE_DIRTY`/`BRANCH_EFFECT`/`EAGER_EFFECT`/`HEAD_EFFECT`/`EFFECT_OFFSCREEN`/`BOUNDARY_EFFECT` 等状态位，并引入 `invoke_error_boundary`、`flatten`（异步展平）。这说明 v5 的 effect 不是简单的"依赖变了就重跑"，而是带优先级、可暂停、可错误边界、支持异步的任务调度系统——旧稿"编译时确定消费者 + 定向通知 subscribers"的描述把复杂度抹掉了两个数量级。
 
-```
-tests/
-├── kairo_avoidable.bench.js  ← Kairo 基准：避免不必要更新
-├── kairo_diamond.bench.js    ← 菱形依赖链性能
-├── kairo_broad.bench.js      ← 宽扇出性能
-├── mol.bench.js              ← MOL 基准
-└── repeated_deps.bench.js    ← 重复依赖场景
-```
+---
 
-这说明 Svelte 团队非常重视可量化的性能指标——不只是"感觉上更快"，而是有基准数据支持。
+## 🌐 全网口碑画像（2026 年，均标注来源）
 
-### AGENTS.md — AI Agent 的开发指南
+1. **[GitCode 博客《"偷偷用上"的开发者，到底在躲什么》](https://blog.gitcode.com/065903281485fcf53054c5e8e96b4613.html)** — 核心论点：开发者"偷偷用"躲的是三笔组织成本：①知识集中风险（runes 边界只有一人懂时 review 退化成背书）；②新失败模式（`state_unsafe_mutation`、`css: "none"` 移除、`generate: "dom"/"ssr"`→`client/server` 改名）；③招聘负反馈。文章同时批评某些"2025 前端终极对决"文章编造"Svelte 编译输出 WASM 字节码/量子虚拟 DOM 调度器"——提醒热度叙事不能当论据。
+2. **[sheng.page《Svelte 5 的 runes：把响应性摊在桌上》](https://sheng.page/posts/svelte-5-runes-explicit-reactivity)** — 好评但诚实列成本：`$state` 解构陷阱（primitive 脱离原属性、class 实例不被 proxy 化需逐字段 `$state`），并解释 push-pull 与"引用相同则跳过下游"。
+3. **[华为云社区《39.5 ops/s 背后的机制，和它测不出来的东西》](https://bbs.huaweicloud.com/blogs/d1fa898606e8476e80e749df3b8dda33)** — 引 Arc 工程博客给出诚实边界：Svelte 把工作从浏览器搬到构建步骤，优势对"更新密集、带宽敏感"界面真实，对"被网络或数据库卡住"的应用缩小到接近零。编译后框架代码约 28KB、性能约 3 倍（博主/厂商自测口径，需交叉核对）。
+4. **[trending.pptboard 深度页](https://trending.pptboard.com/repo/sveltejs/svelte.html)** — 差评集中：组件库与生态规模小于 React（Material UI/shadcn/Ant/Radix/TanStack 全家桶），复杂表格与富文本多需自建；GitHub Discussion #17847 反映"patch 更新比别的库的 major 还冒险"，多名 8 年老用户确认近期回归 bug 频出。
+5. **[16IDC 服务商页](https://www.16idc.com/provider-detail/svelte)** — 版本事实核对：npm 5.60.2（2026-12-04），SvelteKit 3.5.0 要求 Node.js 22.17+ 与 Vite 8，旧 CI 镜像需先升级；`sv add` 社区 add-on 未经官方审核。
+6. **一手 Issue [#19719](https://github.com/sveltejs/svelte/issues/19719)（open）** — `{#await query}` 自 5.58.1 起在 remote form 提交后保持 stale。回归类 bug，直接支撑"patch 更新风险"的社区判断。
 
-Svelte 仓库内置 `AGENTS.md`，这在 87K stars 的大型项目中极其罕见。文档为 AI Agent 编写了开发规范、命令指南和常见模式，表明 Svelte 团队正在主动适应 AI 辅助编程的趋势。
+> 说明：以上均为第三方或一手可点击来源；benchmark 数字（28KB/3×/ops）为博主或厂商自测口径，已标注，不作为独立复现结论。
 
-## 📐 架构决策与设计哲学
+---
 
-### Svelte 4 → 5 的哲学拐点
+## ⚔️ 竞品对比 + 🎯 核心研判
 
-这是整个框架历史上最重要的决策。Svelte 1-4 的核心卖点是"少写代码"——`let x = 0;` 就够了，不需要 `useState`。但这一"魔法"在大型项目中带来了隐式响应式的问题：你不知道哪些变量是响应式的，哪些不是。
+| 维度 | Svelte 5 | React 19 | Vue 3 |
+|---|---|---|---|
+| 响应式模型 | 编译 + 运行时 push-pull，属性级 proxy | 函数重跑 + 手写 memo/依赖数组 | ref/reactive/computed |
+| 虚拟 DOM | 无 | 有（可并发） | 有（Vapor 模式可选无） |
+| 框架代码体积 | ~28KB | React+ReactDOM 更大 | 居中 |
+| 状态管理生态 | runes 原生，缺 Pinia 级方案 | Redux/Zustand/Jotai 成熟 | Pinia/Pinia Colada/Nuxt UI |
+| 组件库/招聘池 | 明显较小 | 最大 | 大 |
+| 迁移成本 | 4→5 破坏性（$state/$props/snippets） | 渐进 | 平滑 |
+| 许可 | MIT | MIT | MIT |
 
-Svelte 5 的 Runes 放弃了"魔法"，回归"显式"。`$state()` 明确告诉编译器和开发者：这是一个响应式状态。这增加了 4 个字符的输入成本，但消除了大型项目中的心智负担。
+**核心研判**：Svelte 是**"用构建期复杂度换运行时极简"路线最纯粹的样本**。技术赌注（编译器吃掉框架）在高频更新场景已经兑现，但组织层面的赌注（团队能否承担 runes 知识门槛、招聘池收窄、生态补齐）在 2026 年仍未解决。GitCode 那句"个人项目里三笔成本为零，团队里指数增长"是对它最准确的定位。
 
-### 为什么 4.9K forks 远少于 React(51K) 和 Vue(34K)？
+**风险点**：①patch 回归频出（#17847 + #19719），生产升级需锁版本并自建回归用例；②SvelteKit 对 Node 22.17+/Vite 8 的硬性要求会让旧 CI 卡住；③生态组件库缺口在复杂中后台是硬伤。
 
-这不是质量问题，而是**编译器框架的特性**：Svelte 的核心代码被大幅优化的编译器占据，而非普适的运行时 API。贡献者需要对编译器原理有深入理解才能贡献有价值的代码。相比之下，React/Vue 的运行时 API 层贡献门槛低得多。
+**趋势判断**：Runes 已从"争议"变成"既定事实"，migration script 与兼容模式降低了迁移摩擦；下一步的关键不在框架本身性能（已接近极限），而在 SvelteKit 工具链与组件库生态能否追上 React/Vue。**用它做官网/工具/嵌入组件是优选；作为大团队核心业务栈，需先回答"谁来讲清 runes 边界"。**
 
-## 🌐 全网口碑画像
-
-### 好评共识
-
-- **"用了 Svelte 就回不去 React 了"**——Hacker News 高频评价，核心论点是"Svelte 让你重新体验写 HTML 和 CSS 就够了的感觉"
-- **"Svelte 5 的 Runes 消除了魔法感"**——掘金文章评价 Svelte 5 是"从 demo 玩具到生产级框架的蜕变"（https://juejin.cn/post/7598947628450578459）
-- **"生产环境两年了，很稳"**——Reddit r/sveltejs 多个帖子报告生产环境使用经验，特别是 SvelteKit 全栈项目
-- **"2026 三大框架性能实测 Svelte 5 碾压 React/Vue"**——头条号评测显示 Svelte 5 在首屏加载、交互响应、内存占用三个维度领先（https://www.toutiao.com/article/7604459732510523944/）
-
-### 差评共识
-
-- **"生态太小了"**——Svelte 的 UI 组件库、表格库、富文本编辑器等"企业级"需求的第三方库远少于 React。一个 Svelte 版的 Ant Design 或 MUI 至今没有
-- **"招不到人"**——中文社区的共识：用 Svelte 做项目很爽，但招到有经验的 Svelte 开发者很难
-- **"Runes 学习曲线比想象中陡"**——虽然 Svelte 以"简单"著称，但 Runes 的编译时概念（`$state` 只能在 `.svelte` 文件中用）对新手不直观
-- **"5.x 的 breaking change 太痛"**——从 Svelte 4 迁移到 5 的代码改动量超过了预期
-
-### 争议焦点
-
-**Svelte vs React：编译时 vs 运行时，谁才是未来？**
-Svelte 社区认为"编译时优化"是必然趋势（React 也推出了 React Forget 编译优化），而 React 社区认为"运行时灵活性"在大规模应用中更可控。这场争论短期内不会有定论。
-
-## ⚔️ 竞品对比
-
-| 维度 | Svelte 5 | React 19 | Vue 3.6 (Vapor Mode) |
-|------|----------|----------|---------------------|
-| **Stars** | 87K | ~240K | ~210K |
-| **编译/运行时** | 编译时优先 | 运行时 + 编译优化 | 混合（可选 Vapor） |
-| **响应式模型** | Runes（显式） | Hooks（显式） | ref/reactive（显式） |
-| **Bundle 大小** | ✅ 最小（2-5KB） | ❌ 45KB+ | ✅ 中等（15-30KB） |
-| **学习曲线** | ✅ 低 | ⚠️ 中高 | ✅ 低 |
-| **生态成熟度** | ❌ 较小 | ✅ 最大 | ✅ 大 |
-| **企业采用** | ❌ 有限 | ✅ 主流 | ⚠️ 增长中 |
-| **SSR 方案** | SvelteKit | Next.js | Nuxt |
-
-**选择建议**：
-- 个人项目 / 中小型应用 / 性能敏感 → **Svelte**
-- 企业级 SPA / 大量第三方库需求 → **React**
-- 国内中后台场景 / 需要 Ant Design → **Vue**
-- 想体验"未来编译时框架" → **Svelte 5**
-
-## 🎯 核心研判
-
-### 项目优势
-
-- **框架设计上最接近"开发者理想"的选项**——Svelte 的核心理念"写原生 Web"让开发体验远超竞争对手
-- **编译器优先的思路被 React/Vue 追赶**——React Forget 和 Vue Vapor Mode 都在"抄" Svelte 的编译器优化思路
-- **Svelte 5 是第一个"可生产"的版本**——Runes 解决了大型 Svelte 项目的痛点，让 Svelte 真正具备了企业级应用的资格
-
-### 项目风险
-
-- **生态短板是硬伤**——不是"可以克服"的问题，而是"短期内无法解决"的结构性劣势。React 有 10 年的生态积累
-- **招聘难题约束企业采用**——技术选型的人"用 Svelte 很快乐，但不敢在核心业务上用"
-- **Rich Harris 的个人影响力双刃剑**——框架决策高度依赖核心维护者的判断
-
-### 适用场景 ✅
-- 独立开发者 / 小团队的前端项目
-- 性能敏感的应用（广告落地页、实时仪表盘、低端设备 Web 应用）
-- Web Component 嵌入式组件（编译产物可嵌入任何框架）
-- 学习前沿 Web 开发技术的个人项目
-
-### 不适用场景 ❌
-- 需要大量第三方库的企业中后台系统
-- 大型团队（10+ 人）的技术栈统一（React/Vue 的人才储备更充足）
-- 需要长期维护的企业级项目（生态风险）
-
-### 趋势判断
-
-**第二梯队领头羊，但难以撼动 React/Vue 的地位**。Svelte 不会成为"下一个 React"，但它会持续吸引追求开发者体验和性能的开发者。随着 Svelte 5 的成熟和生态的缓慢积累，它在前端框架中的份额会持续增长，但不会威胁 React/Vue 的统治地位。
+---
 
 ## 📂 关键文件路径速查
 
-| 文件 | 用途 |
-|------|------|
-| `packages/svelte/src/compiler/` | Svelte 编译器核心 |
-| `packages/svelte/src/reactivity/` | Runes 响应式运行时 |
-| `benchmarking/benchmarks/reactivity/` | Kairo/MOL 响应式性能基准 |
-| `packages/svelte/src/internal/` | 内部辅助函数和组件基类 |
-| `AGENTS.md` | AI Agent 开发指南（大型项目中罕见） |
-| `.changeset/config.json` | 语义化版本发布管理 |
-| `packages/svelte-ssr/` | 服务端渲染包 |
+| 文件 | 说明 |
+|---|---|
+| `packages/svelte/src/internal/client/reactivity/sources.js` | `$state` 的 signal 本体：`source()`/`state()`/`check_mutation()`/`set()`（本次实读）|
+| `packages/svelte/src/internal/client/reactivity/deriveds.js` | `$derived` 惰性求值与 `execute_derived` |
+| `packages/svelte/src/internal/client/reactivity/effects.js` | effect 调度器（836 行，二十余种状态位，本次实读）|
+| `packages/svelte/src/internal/client/reactivity/batch.js` | 批次、legacy 更新、`source_stacks` |
+| `packages/svelte/src/internal/client/runtime.js` | `active_reaction`/`get`/`update_effect` 全局运行时 |
+| `packages/svelte/src/internal/client/proxy.js` | 深层 reactive proxy（`$state` 包装对象）|
+| `packages/svelte/src/compiler/phases/2-analyze/` | 静态依赖图与作用域分析 |
+| `packages/svelte/src/compiler/phases/3-transform/` | AST → 命令式 DOM 代码 |
+| `AGENTS.md` | 官方 AI Agent 开发规范（大型项目罕见）|

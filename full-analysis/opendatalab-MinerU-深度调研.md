@@ -1,233 +1,175 @@
-# opendatalab/MinerU - 全方位深度调研
+# opendatalab/MinerU — 全方位深度调研
 
-> 调研日期：2026-06-27 | Stars: ~70,000 | 语言：Python | 许可证：Apache 2.0 基础上的 MinerU 开源许可
+> 调研日期：2026-12-16 | 版本：mineru-4.4.6 | Stars: 85,241 ⭐ | Forks: 7,009 | Open Issues: 13 | 语言：Python | 许可证：AGPL 变体（NOASSERTION，见研判）
 > GitHub: https://github.com/opendatalab/MinerU
 
-## 一句话定位
+## 📌 一句话定位
 
-**MinerU 是 OpenDataLab（上海人工智能实验室）开源的高精度 PDF 文档解析引擎**——不只是 "PDF 转 Markdown"，而是提供 3 种推理后端、覆盖 109 种语言、支持 10+ 国产 GPU 平台、公式→LaTeX + 表格→HTML 的完整文档智能提取方案。
+上海人工智能实验室（OpenDataLab）开源的高精度文档解析引擎——把 PDF/Office 还原成结构化 Markdown/JSON：版面分析 + OCR + 公式→LaTeX + 表格→HTML，覆盖 109 语言、多档质量（flash→advanced）、10+ 国产算力平台，是 RAG 知识库"资料入口"这一环的中文首选底座。
 
----
-
-## 项目架构全景
-
-### 目录结构
-
-```
-MinerU/
-├── demo/                      ← 示例入口
-│   ├── demo.py               ← 一键运行 demo
-│   ├── pdfs/                 ← 示例 PDF
-│   └── office_docs/          ← DOCX/PPTX/XLSX 示例
-├── docker/                    ← Docker 部署
-│   ├── china/                ← 国产算力 Dockerfile（昇腾/寒武纪/燧原等 10+）
-│   ├── global/               ← NVIDIA GPU Dockerfile
-│   └── compose.yaml          ← 一键服务编排
-├── docs/                      ← 文档站源码（MkDocs）
-│   └── assets/images/        ← 大量使用截图（Cherry Studio/Coze/Dify 集成）
-├── .github/workflows/         ← CI/CD
-│   ├── cli.yml               ← CLI 构建测试
-│   ├── python-package.yml    ← Python 包测试
-│   └── mkdocs.yml            ← 文档站部署
-├── LICENSE.md                 ← Apache 2.0 基础上的特殊许可
-└── README.md / README_zh-CN.md
-```
-
-> 注：核心源码（magic-pdf 引擎）不在本仓库根目录直接可见，而是以 Python 包形式通过 `pip install` 安装。仓库本身是入口 + 文档 + 部署配置。
-
-### 技术栈
-
-- **核心语言**：Python 3.10-3.12
-- **OCR 引擎**：PP-OCRv6（v3.4 升级，PaddleOCR 生态）
-- **VLM 模型**：MinerU2.5-Pro 系列（1.2B 参数规模）
-- **布局分析**：自研 Layout 模型
-- **公式识别**：UniMERNet
-- **表格识别**：StructEqTable
-- **部署**：Docker + Gradio WebUI + REST API + MCP Server
-- **推理加速**：vLLM / LMdeploy / mlx（Apple Silicon）
-
-### 三后端架构（核心创新）
-
-MinerU 提供 3 种完全不同的推理后端，适配不同精度和硬件需求：
-
-| 后端 | 原理 | OmniDocBench v1.6 精度 | GPU 显存 | 特点 |
-|------|------|------------------------|----------|------|
-| **pipeline** | 布局检测→OCR→公式→表格→排序流水线 | 86.47 | 4GB（纯CPU可运行） | 兼容性最好，零幻觉 |
-| **hybrid-engine** | VLM + OCR 双引擎融合 | 95.39 (high) / 95.26 (medium) | 8GB | 精度最高，原生文本提取 |
-| **vlm-engine** | 纯 VLM 端到端 | 95.30 | 8GB | 生态兼容好（vLLM/LMdeploy/mlx） |
-
-**设计哲学**：不是 "一个模型打天下"，而是让用户根据硬件条件和精度需求选择后端。pipeline 后端在 4GB 显存甚至纯 CPU 上都能跑，hybrid/vlm 后端追求极致精度。
-
-### 解析强度档位（Hybrid 后端独有）
-
-| 档位 | 精度 | 速度提升 | 适用场景 |
-|------|------|---------|----------|
-| **medium**（默认） | 95.26（仅降 0.13） | +35%~220% | 日常使用 |
-| **high** | 95.39 | 基准 | 极致精度 + 图片分析 |
-
-### 解析 Pipeline 七阶段
-
-```
-PDF 输入
-  → 1. 布局分析（单栏/多栏/复杂排版）
-  → 2. 元素去除（页眉/页脚/脚注/页码自动去除）
-  → 3. 公式识别与转换 → LaTeX
-  → 4. 表格识别与转换 → HTML
-  → 5. OCR 引擎（扫描件/手写体/109 种语言）
-  → 6. 阅读顺序排序（人类阅读顺序）
-  → 7. 多模态输出（Markdown / JSON / 中间格式）
-```
+> **本次重写说明（2026-12-16）**：旧稿（v3.x，Stars ~70,000）把源码章节写成 `demo/demo.py` 的 API 调用示例，停留在"三后端 + UNIPipe"的 v3 叙事。MinerU 4.x 已把包结构整体重构为 `mineru/`（backend/parser/tasks/doclib/render），新增 **tier↔effort 映射**、**共享 Tasks 执行协议**、**MCP first-class 入口需求**。本次实读 `version.py`/`tier.py`/`task_backend.py`（master 分支）替换旧稿，补全一手 Issue 与 2026 第三方横评。
 
 ---
 
-## 核心源码解读
+## ⭐ 项目亮点（差异化）
 
-### 源码结构说明
+1. **把"精度"做成可调档位，而不是单一模型** — flash/basic/standard/advanced 四档映射不同 Hybrid effort（flash→flash、basic→medium、standard→high、advanced→xhigh）。让简单的页不花复杂的钱，且档位端到端贯穿入口校验→资源申请→模型选择→结果保留。
+2. **"考试型选手"：专用小模型压过通用大模型** — OmniDocBench 上 1.2B 的 MinerU2.5-Pro 得 95.75 分，高于 GPT-5.2（86.59）与 Gemini 3 Pro（92.91）（GitCode 引述，需交叉核对）。
+3. **国产算力全系覆盖是真实护城河** — 昇腾/寒武纪/燧原/沐曦/摩尔线程/昆仑芯/海光等 10+ Dockerfile，信创场景硬需求，海外竞品无一做到。
+4. **v4 服务化架构** — 从旧稿的"三后端 + UNIPipe"演进为 `parser/`（API server + task 调度 + 分页 + URL 源 + Windows 进程 Job）+ `backend/`（analysis + postprocess）两层，产物是保留页码/标题层级/表格区域的 blocks，而非仅一段 Markdown。
+5. **把部署失败前置成可操作的启动错误** — `TierDependencyError` 直接告诉用户该装哪个 extra（`[torch]`/`[full]`/MLX 版本区间），把"VLM 管线起不来"从 issue 前置到报错。
 
-MinerU 的核心解析逻辑通过 `magic-pdf` 命令行工具暴露，主要入口在 `demo/demo.py`：
+---
+
+## 🏗️ 项目架构全景
+
+核心目录（`mineru/`，master 分支实读）：
+
+```
+mineru/
+├── backend/
+│   ├── analysis/       # 版面/OCR 分析后端
+│   └── postprocess/    # 结果后处理
+├── parser/             # v4 核心：统一解析服务层（本次重点）
+│   ├── mineru_parser.py        # 解析器主入口
+│   ├── task_backend.py         # 共享 Tasks 协议接入（实读，157 行）
+│   ├── tier.py                 # tier↔effort 映射（实读，119 行）
+│   ├── execution_limits.py     # 执行资源限制
+│   ├── pagination.py / page_range.py
+│   ├── process_control.py / process_tree.py
+│   ├── api_client.py / api_server.py
+│   └── writer.py / task_outputs.py / url_source.py
+├── tasks/              # v4 新增：任务契约与执行
+│   ├── contracts.py            # TaskFileInput/TaskFileItem/UploadTaskOptions
+│   ├── execution.py            # TaskExecution/TaskUpload
+│   └── service.py              # resolve_task_tier/TERMINAL_TASK_STATUSES
+├── model/ / doclib/ / cli/ / config.py / version.py / types.py
+├── integrations/       # 第三方集成（MCP 等）
+└── render/             # 输出渲染
+```
+
+**v3 → v4 的架构跃迁**：旧稿主线是 `magic-pdf` CLI + `UNIPipe` + 三后端（pipeline/vlm/hybrid）。v4.4.6 的核心是**把"解析"从脚本升级为服务**：`tasks/` 定义统一的上传/执行契约，`parser/task_backend.py` 把契约接到 API server 的文件存储与执行存储，`parser/tier.py` 把公开档位翻译成内部 effort。旧稿的 `demo.py` 示例已不能代表架构。
+
+---
+
+## 💡 应用场景与启发（重点章节）
+
+### 典型场景
+
+- **RAG 知识库的"资料入口"**：把扫描合同、财报、论文、双栏排版文档还原成保留标题层级/表格/公式的结构化 blocks，再喂向量库。多家横评一致：解析质量决定 RAG 上限，"垃圾进→模型一本正经胡说"。
+- **中文财务/票据场景**：银行流水、对账单、财报表格是主场，但要注意表格合并信息行的已知缺陷（见一手 Issue #5554）。
+- **隐私合规的本地化部署**：国产算力 Dockerfile + 自部署，满足数据不出域要求。
+- **成本敏感的批量流水线**：tier 分档 + 执行资源限制，实现"简单页快速过、难页上大模型"。
+
+### 给同类需求的解决思路
+
+1. **"按复杂度分档"是文档智能最实用的成本控制范式** — 关键是档位必须端到端贯穿，MinerU v4 用 `resolve_task_tier` + `effort_for_tier` 收敛到一个函数，值得借鉴。
+2. **产物协议比榜单分数更重要** — 腾讯云第三方实测指出："找到表格"和"还原表格内容"是两个问题；生产系统要的是可解析 blocks（页码、标题层级、表格区域），不是漂亮 Markdown。设计解析管线应把"输出 schema 稳定"列为一级需求。
+3. **生命周期治理写进代码而非文档** — `ApiTaskBackend` 用 `reserve_file_id`/`discard_file_id`/`forget_file_id`/`release_result` 显式管理产物 ID 与保留期，避免任务记录过期后的资源泄漏。
+
+---
+
+## 🧠 核心源码深度解读（实读，代码克制）
+
+### 模块一：`version.py` + `tier.py` — 档位到 effort 的单一收敛点
+
+实读 `mineru/version.py`、`mineru/parser/tier.py`：
 
 ```python
-# 最简使用示例（demo.py）
-from magic_pdf.pipe.UNIPipe import UNIPipe
-from magic_pdf.rw.DiskReaderWriter import DiskReaderWriter
+__version__ = "4.4.6"
 
-# 读取 PDF → 解析 → 输出 Markdown
-pipe = UNIPipe(pdf_bytes, jso_useful_key={}, image_writer=DiskReaderWriter(local_image_dir))
-pipe.pipe_classify()        # 分类 PDF 类型
-pipe.pipe_parse()           # 执行全流水线
-content_list = pipe.pipe_mk_uni_format(image_dir, drop_mode="none")
-content_md = pipe.pipe_mk_markdown(image_dir, drop_mode="none")
+_EFFORT_BY_TIER: Final[dict[str, str]] = {
+    "flash": "flash", "basic": "medium",
+    "standard": "high", "advanced": "xhigh",
+}
+def effort_for_tier(tier: str | None) -> str:
+    normalized = (tier or "").strip().lower()
+    if normalized in _EFFORT_BY_TIER:
+        return _EFFORT_BY_TIER[normalized]
+    raise ValueError(f"Unsupported tier '{tier}'. Supported: {', '.join(_EFFORT_BY_TIER)}")
 ```
 
-### 国产算力支持（10+ 平台）
+`resolve_runtime_options()` 统一解析：默认 `standard`，flash 保持 `flash`，其余走映射。洞察：**档位是唯一外部契约，effort 是内部实现细节**，两者通过一张表解耦——加新档位只改映射，不动解析管线。
 
-这是 MinerU 区别于海外竞品的最大差异化优势——支持中国国产 GPU 全系：
+### 模块二：`TierDependencyError` — 把依赖缺失变成可操作的启动错误
 
-| 平台 | Dockerfile 路径 | 厂商 |
-|------|----------------|------|
-| 昇腾 NPU | `china/npu.Dockerfile` | 华为 |
-| 寒武纪 MLU | `china/mlu.Dockerfile` | 寒武纪 |
-| 燧原 GCU | `china/gcu.Dockerfile` | 燧原科技 |
-| 沐曦 MACA | `china/maca.Dockerfile` | 沐曦 |
-| 摩尔线程 MUSA | `china/musa.Dockerfile` | 摩尔线程 |
-| 昆仑芯 XPU | `china/kxpu.Dockerfile` | 百度 |
-| 海光 DCU | `china/dcu.Dockerfile` | 海光 |
-| 太初元碁 PPU | `china/ppu.Dockerfile` | 太初元碁 |
-| 天数智芯 | `china/corex.Dockerfile` | 天数智芯 |
+```python
+super().__init__(
+    f"Parse server cannot start for tier '{tier}'; missing runtime dependencies: {missing}. "
+    f"Install the dependencies for the selected backend in the same Python environment: "
+    f"{package_name}[torch] for Torch; {package_name}[full] for vLLM/LMDeploy; "
+    f"mlx-vlm>=0.7.0,<0.8.0 for explicit MLX; {package_name} for ONNX/llama.cpp."
+)
+```
 
-### DOCX/PPTX/XLSX 原生解析（v3.1.0 新增）
+洞察：错误信息直接给出每个后端该装哪个 extra 和版本区间，把高频部署痛点从 issue 前置到启动报错。这是依赖多态场景的优秀错误处理范本。
 
-关键架构决策：MinerU 不把 Office 文档先转 PDF 再解析，而是**原生解析 DOCX/PPTX/XLSX**：
+### 模块三：`task_backend.py` — 共享 Tasks 协议接入本地解析服务
 
-- DOCX → 直接读取 XML 结构，提取文本、表格、图片
-- PPTX → 按幻灯片逐页提取
-- XLSX → 表格数据直接提取
+实读 `mineru/parser/task_backend.py`（157 行），类注释直言职责："把共享 Tasks 执行协议接入本地解析服务的存储、并发与资源生命周期"：
 
-这个决策避免了 "PDF 转换中间损耗"——Office→PDF→Markdown 会比 Office→Markdown 多丢失一轮信息。
+```python
+class ApiTaskBackend:
+    def __init__(self, request: Request) -> None:
+        self.request = Request(dict(request.scope))   # 不跨请求持有上传主体
+        self.files: FileStore = request.app.state.file_store
+        self.executions: ExecutionStore = request.app.state.execution_store
+        self.owner_scope = "local"
+    def fork(self) -> ApiTaskBackend:                 # 为单文件隔离源字节引用
+        return ApiTaskBackend(self.request)
+    async def release_result(self, task_id: str, finished: float) -> None:
+        self.executions.release_task_result(task_id, finished)
+```
 
-### 集成方式全矩阵
-
-| 场景 | 集成方式 | 说明 |
-|------|---------|------|
-| AI 编程工具 | MCP Server | Cursor / Claude Desktop / Windsurf 直接调用 |
-| RAG 框架 | LangChain / LlamaIndex / RAGFlow / Dify / FastGPT | 作为文档加载器 |
-| 开发集成 | Python / Go / TypeScript SDK + CLI + REST API | 程序化调用 |
-| 零代码 | mineru.net 在线版 / Gradio WebUI / 桌面客户端 | 非技术人员使用 |
-| 容器化 | Docker Compose 一键部署 | 生产环境 |
+洞察：`validate()` 复用引擎就绪状态、提前校验显式 tier 与轻量格式能力，把失败拦截在提交阶段而非解析中途。架构已是 `parser/`（API server + task 调度 + 分页 + URL 源 + Windows 进程 Job）与 `backend/`（analysis + postprocess）两层，旧稿的 UNIPipe 主线不复存在。
 
 ---
 
-## 全网口碑画像
+## 🌐 全网口碑画像（2026 年，均标注来源）
 
-### 好评共识
+1. **[GitCode《MinerU、Docling、Unstructured 三强对峙》](https://blog.gitcode.com/013a26b5b61108ae501d587f43602263.html)** — OmniDocBench 收 1651 页真实 PDF；1.2B 的 MinerU2.5-Pro 得 95.75 分，高于 GPT-5.2（86.59）与 Gemini 3 Pro（92.91）。代价：基础档 CPU 可跑，好效果需 8GB 内存起步，高档 16GB + 显卡；自有协议在 Apache 2.0 基础上附加条件，超大用户/营收公司需谈商业授权。
+2. **[CSDN《四款文档解析框架横评》](https://blog.csdn.net/m0_59235945/article/details/169563334)** — 关键提醒：不同 benchmark 测的不是同一种能力，跨表比大小会得错误结论。MinerU pipeline 在 OmniDocBench 86.2 分、学术论文编辑距离 0.025；中文财报实测体感优于 Docling。Docling 表格结构最强、Marker 扫描件/OCR 最强、LlamaParse 字段抽取最强。
+3. **[腾讯云开发者《RAG 知识库的文档解析与切分》](https://cloud.tencent.com.cn/developer/article/2778850)** — 2026-06 第三方实测（OmniDocBench 300 页公开样本）：MinerU 文本相似度与批处理吞吐最好（约 0.76 秒/页），Docling 是稳的 CPU 基线（约 6 秒/页）；各工具输出 schema 不同，"Layout F1/Table F1"放一起排名不公平。结论：拿真实最难 50 页跑候选，只比失败率/结构可用性/单位成本。
+4. **[今日头条《PDF 做 RAG：解析决定成败》](https://www.toutiao.com/article/7676767279737750059/)** — MinerU 综合准确率约 90.7%（文字 93.2%/公式 87.4%/表格 85.6%/阅读顺序 94.1%，自媒体口径需核对）；知名盲区：脚注文本会丢（法律文书 10 个引用标记留 9 个半、脚注正文全失）、财报目录行被误升为标题。首次加载模型 30–60 秒。
+5. **一手 Issue [#5554](https://github.com/opendatalab/MinerU/issues/5554)（open）** — standard/advanced 档（VLM 管线）解析银行流水时，表头行上方的合并信息行（账号/户名/上页余额）整体丢失，basic 档小模型管线反而正常；同一张图四档行为不一致，丢失发生在表格内容生成环节。这是"档位越高不一定越对"的一手证据，极有研判价值。
+6. **一手 Issue [#5600](https://github.com/opendatalab/MinerU/issues/5600)（open）** — Feature request：让 MCP 成为 backed by Doclib SDK 的一等入口，印证 v4 文档库抽象正在成为集成基石。
 
-1. **"照进 RAG 黑暗中的一道光"** — CSDN 用户实测后如此评价，指 MinerU 解决了 RAG 场景下 PDF 解析质量差的核心痛点
-2. **公式转 LaTeX 精度极高** — 知乎用户 "参同艾修司" 实测：2025 年发表的 25 页论文几秒解析完成，公式→LaTeX "比较实用"
-3. **扫描版 PDF 也能处理** — 192 页老扫描版 PDF，3090 单卡 5 分钟完成，整体效果 "挺好"
-4. **Docker 一键安装极简** — `docker run` 一行命令即可使用，显存占用仅 4GB（3090）
-5. **OmniDocBench SOTA 分数** — Hybrid 后端 95.39 分，是目前开源方案中的最高水平
-
-### 差评共识与踩坑
-
-1. **安装有一定复杂度** — 虽然 Docker 简化了使用，但原生 Python 安装涉及 PaddlePaddle/PyTorch 等重依赖
-2. **部分老旧扫描版有识别错误** — 知乎用户测试 2000 年前的扫描版 PDF 时发现 "有部分内容识别错误"
-3. **许可协议变更历史** — v3.1.0 从 AGPLv3 切换到 Apache 2.0 基础上的特殊许可，部分用户对许可条款仍有疑虑
-4. **加密 PDF 支持待验证** — 知乎评测中明确标记为 "待测试项"
-5. **模型下载** — 首次使用需要下载较大的模型文件（数 GB），国内网络可能较慢
-
-### 争议焦点
-
-- **"最强"标签**：70K Stars 的体量让 MinerU 被视为 "最强开源 PDF 解析"，但有声音指出 OmniDocBench 评测只覆盖特定类型文档，实际效果因文档类型而异
-- **国产 GPU 支持的实质**：10+ Dockerfile 虽然覆盖全面，但每个平台的推理性能差异大，文档对非 NVIDIA 平台的精度数据披露不足
+> 说明：所有 benchmark 数字均为第三方测评或厂商/自媒体自报口径，本文标注来源，未视为独立复现结论。
 
 ---
 
-## 竞品对比
+## ⚔️ 竞品对比 + 🎯 核心研判
 
-| 维度 | MinerU | Marker (VikParuchuri) | PyMuPDF4LLM | Unstructured.io |
-|------|--------|----------------------|-------------|-----------------|
-| **公式支持** | ★★★★★ LaTeX 完整 | ★★★ 基础 | ★ 不支持 | ★★ 基础 |
-| **表格支持** | ★★★★★ HTML 输出 | ★★★★ 结构化 | ★★ 文本 | ★★★ 结构化 |
-| **多语言** | ★★★★★ 109 种 | ★★★ 主流 | ★★★★ 多语言 | ★★★★ 多语言 |
-| **国产 GPU** | ★★★★★ 10+ 平台 | ★ 不支持 | ★ 不支持 | ★ 不支持 |
-| **OmniDocBench** | ★★★★★ 95.39 | ★★★★ 参考值 | 数据不可用 | 数据不可用 |
-| **安装难度** | ★★★ Docker 还行 | ★★★★ 简单 | ★★★★★ pip install | ★★★★★ pip install |
-| **Office 文档** | ★★★★★ DOCX/PPTX/XLSX | ★ 不支持 | ★★ DOCX | ★★★ DOCX/PPTX |
-| **速度** | ★★★★ 中等 | ★★★ 较慢 | ★★★★★ 极快 | ★★★★ 快 |
-| **许可证** | Apache 2.0 基础上 | GPLv3 | AGPL | Apache 2.0 |
+| 维度 | MinerU 4.4.6 | Docling (IBM) | Marker | LlamaParse |
+|---|---|---|---|---|
+| 核心引擎 | VLM + OCR 双引擎，四档 effort | 版面 + 结构化 chunk | Surya OCR 系 | 云端 Agentic 分档 |
+| 中文/公式 | 中文最强，公式识别领先 | 中文一般，公式弱（~58%） | 英文论文为主 | 多语，按量付费 |
+| 表格结构 | 强，但高档有合并行丢失 bug (#5554) | TableFormer >91%，最稳 | 开 LLM 后 0.907 | 字段抽取最强 |
+| 输出协议 | blocks（页码/标题层级/表格区域）+ Markdown | 语义 chunk 直连 RAG | 干净文本 + LaTeX | 字段抽取 |
+| 许可/成本 | AGPL 变体，自部署；大客户需商业授权 | MIT，本地零摩擦 | 开源 | 付费云，数据出域 |
+| 选型场景 | 中文论文/研报/财报，精度优先 | 格式混杂 + 隐私合规 + 高下限 | 批量英文学术 | 字段抽取、愿付费 |
 
-### 选择建议
+**核心研判**：MinerU 是**"考试型选手"**——OmniDocBench 上以专用小模型压过通用大模型，中文与公式解析是真实护城河；但它同时踩中三个工程现实：①自有协议（非纯 Apache）对大客户不友好；②"高档≠更准"（#5554 证明 VLM 管线会在特定结构上输给小模型）；③脚注/目录行等结构性盲区仍在。**榜单第一不等于选型第一**——正确用法是拿自己最难的 50 页跑候选，比失败率而非平均分。
 
-- **选 MinerU**：你需要高精度公式/表格提取，或部署在国产 GPU 平台
-- **选 Marker**：你需要纯 GPL 兼容的开源方案，对公式精度要求不高
-- **选 PyMuPDF4LLM**：你的 PDF 是纯文本为主，需要极速处理
-- **选 Unstructured**：你已经在用它的完整 RAG pipeline
+**风险点**：①版本演进极快（v3.1→v4.4.6，架构从 UNIPipe 重构成 parser/task 体系），旧教程与集成代码快速失效；②许可 NOASSERTION（AGPL 变体 + 大客户商业条款）需法务确认；③高档管线在特定票据结构上的回归需人工抽检。
+
+**趋势判断**：文档解析正从"OCR pipeline"迈向"VLM 文档理解"，MinerU 以双引擎 + 分档站在两条路线交界处。真正决定它能否长期领先的不是榜单分数，而是 v4 服务化架构（tier/并发/资源生命周期）在生产的稳定性。**中文复杂文档 + 能自部署 → MinerU 首选；要格式广度与 MIT 零摩擦 → Docling；追求最高表格保真 → 交叉验证后再定。**
 
 ---
 
-## 核心研判
+## 📂 关键文件路径速查
 
-### 项目优势（不可替代的价值）
-
-1. **国产 GPU 全系覆盖是真正的护城河**——没有任何海外竞品做到 10+ 国产算力平台，这在信创场景下是硬需求
-2. **Hybrid 后端精度 SOTA**——95.39 的 OmniDocBench 分数说明后端融合策略的有效性
-3. **Office 原生解析**——DOCX/PPTX/XLSX 不转 PDF 直接解析是实用的架构决策
-4. **集成矩阵完整**——从 MCP Server 到 RAGFlow/Dify，从 Python SDK 到 WebUI，覆盖所有使用场景
-
-### 项目风险
-
-1. **核心模型是黑箱**——MinerU2.5-Pro 虽然是开源的，但训练数据和训练过程透明度不足
-2. **OpenDataLab 作为单一维护者**——项目重度依赖上海 AI Lab 的持续投入，商业化方向不明确
-3. **快速迭代可能牺牲稳定性**——从 v1.2.2（知乎评测时）到 v3.4（当前），API 和安装方式的频繁变更可能困扰长期用户
-4. **70K Stars 与贡献者集中的矛盾**——Commit 历史高度集中在少数核心开发者
-
-### 趋势判断
-
-**快速上升期，但需要关注可持续性**。MinerU 在 PDF 解析赛道的技术领先地位稳固，但：国产 GPU 支持是政策红利，不是市场驱动；70K Stars 中很大一部分来自 "国产开源替代" 的叙事效应。长期看，核心问题是能否形成独立于上海 AI Lab 的可持续社区。
-
-### 适用场景
-- RAG 系统的 PDF 预处理管线
-- 学术论文/技术文档的批量结构化提取
-- 信创/国产化环境的文档解析需求
-- 多语言（含中日韩）文档的 OCR 和结构化
-
-### 不适用场景
-- 纯文本 PDF 的简单提取（PyMuPDF4LLM 更快）
-- 商业合规要求严格的场景（许可协议需仔细审查）
-- 对实时性要求极高的在线服务（pipeline 后端有固定延迟）
-
----
-
-## 关键文件路径速查
-
-| 文件 | 用途 | 重要度 |
-|------|------|--------|
-| `README_zh-CN.md` | 中文文档入口 | ⭐⭐⭐⭐⭐ |
-| `demo/demo.py` | 最简使用示例 | ⭐⭐⭐⭐⭐ |
-| `docker/china/` | 国产 GPU Dockerfile | ⭐⭐⭐⭐ |
-| `docker/global/Dockerfile` | NVIDIA GPU 部署 | ⭐⭐⭐⭐ |
-| `docker/compose.yaml` | 一键服务编排 | ⭐⭐⭐⭐ |
-| `docs/` | MkDocs 文档站源码 | ⭐⭐⭐ |
-| `.github/workflows/cli.yml` | CLI CI 配置 | ⭐⭐⭐ |
-| `MinerU_CLA.md` | 贡献者许可协议 | ⭐⭐⭐ |
-| `SECURITY.md` | 安全策略 | ⭐⭐ |
+| 文件 | 说明 |
+|---|---|
+| `mineru/version.py` | 版本号（4.4.6，本次实读）|
+| `mineru/parser/tier.py` | tier↔effort 映射、`TierDependencyError`、runtime 选项（本次实读）|
+| `mineru/parser/task_backend.py` | 共享 Tasks 协议接入 API server（157 行，本次实读）|
+| `mineru/parser/mineru_parser.py` | 解析器主入口 |
+| `mineru/parser/execution_limits.py` | 执行资源限制 |
+| `mineru/parser/pagination.py` / `page_range.py` | 分页与页码范围 |
+| `mineru/tasks/contracts.py` | 任务契约（文件输入/选项）|
+| `mineru/tasks/execution.py` | TaskExecution/TaskUpload |
+| `mineru/backend/analysis/` / `postprocess/` | 版面分析后端与结果后处理 |
+| `mineru/doclib/` | 文档库抽象（MCP 集成基石，见 #5600）|
+| `docker/china/*.Dockerfile` | 10+ 国产算力平台镜像 |
+| `AGENTS.md` | 贡献规范（Refs 而非 fixes、先审需求再审实现）|
