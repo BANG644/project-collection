@@ -1,288 +1,99 @@
-# 🔬 Unclecheng-li/VulnClaw — 全方位深度调研
+# VulnClaw 深度调研（仓库已迁移至 Netw0rkNoob/VulnClaw）
 
-## 📌 一句话定位
+> 调研日期：2026-12-17 ｜ 数据来源：GitHub API 实时抓取（`gh api`，2026-12-17）+ 源码原文（`solver.py` 843 行、`team.py` 627 行、`subagent/solve.py` 240 行、`context_vault.py` 538 行）+ 源码树（888 路径）+ 近期 Issue
+> ⚠️ **仓库迁移**：旧地址 `Unclecheng-li/VulnClaw` 已重定向到 **`Netw0rkNoob/VulnClaw`**（本报告按新地址抓取；文件名沿用旧名以保持索引稳定）
+> 星标 **4,094**（旧报告记 1.1k，已大幅增长）｜ Fork 578 ｜ Open Issues 17 ｜ MIT ｜ Python ｜ 创建 2026-04-18 ｜ 最近推送 2026-10-30 ｜ PyPI 标 v0.4.1
 
-**中文社区最完整的 AI 驱动渗透测试 CLI 工具** — 基于 LLM Agent + MCP 工具链 + 渗透 Skill 编排，自然语言输入即可自动完成信息收集 → 漏洞发现 → 漏洞利用 → 报告生成全流程。核心从 v0.4.0 起重构为"目标驱动求解引擎"（黑板图 + OODA 循环），结构上杜绝了固定轮数工作流的"原地打转"问题。
+## 1. 项目定位（一句话）
 
-## ⭐ 项目亮点
+面向**授权安全测试**的 AI 渗透 CLI/Agent——自然语言输入后由 LLM 主导完成"信息收集 → 漏洞发现 → 验证 → 报告"；核心是"目标驱动求解引擎"（黑板图 + 证据闸门），并在新版加入角色团队（team）与子代理（subagent）并行求解。
 
-1. **目标驱动求解（Solve Engine）取代固定轮数** — v0.4.0 重构的核心：将渗透测试建模为从 origin 向 goal 的 Fact/Intent 黑板图状态空间搜索，以"目标达成/探索前沿耗尽/安全预算"为终止条件，不再空跑 N 轮。这是同类 AI 渗透工具中罕见的架构设计
-2. **证据级反幻觉闸门** — 所有工具输出（HTTP 响应体、`python_execute` 输出等）被录制为唯一可信证据，声称的 flag 必须逐字符出现在真实输出中才被采信。对弱模型尤其友好——DeepSeek/MiniMax 等开源模型不再凭空编造 flag
-3. **13 个 LLM Provider 一键切换** — 从 OpenAI/GPT-4o 到 MiniMax-M3/DeepSeek-V4/GLM-4.7/Kimi-K2.6/豆包/百川/阶跃星辰/商汤/零一万物。LLM 不绑死在单一厂商
-4. **极低调的 Docker 就绪** — 内置 Docker Compose + 开箱即用的 MCP 服务（fetch + memory），`docker compose up` 即可启动 Web UI
-5. **21 个渗透 Skill + 180 个参考文档** — 7 核心 + 14 专项 Skill（含 CTF Web/Crypto/Misc、OSINT、AI/MCP 安全测试），SEO/GAARM/OWASP 方法论全覆盖
+## 2. 项目亮点（差异化）
 
-## 🏗️ 项目架构全景
+- **三种引擎可选**：`session.engine` 支持 `solve`（模型主导的目标驱动，默认）/ `team`（角色团队分工）/ `rounds`（旧固定轮数，回退）——从 README 配置项实测确认，比旧报告的"只有 solve"更完整。
+- **角色团队 + 子代理并行（`team.py` 627 行、`subagent/`）**：`TeamRole` 分 adviser / researcher / developer / executor 四角色，`TeamPlan` 带 `depends_on` 依赖，`TeamDecision` 支持 continue/replan/stop；子代理有独立的 budget/merge/tooling/solve 模块——这是 v0.4 之后最大的架构演进。
+- **证据闸门 + 独立验证**：所有工具输出录制为唯一可信证据，声称的 flag 必须与真实输出匹配；近期 Issue #307/#306 显示新增"结构化漏洞上报 + 强制独立验证 + 证据审计"，反幻觉持续加强。
+- **HackerOne scope-guard**：README 有 `hackerone` provider 条目（scope-guard），并对 `codex-redteam-mode` 明确"jailbreak/拒绝绕过/会话 patch 等破限内容未导入"——在同类 AI 渗透工具里少见地强调授权边界。
+- **运行时差分探测（`runtime_diff_probe`）**：用于"正则/字符串过滤器与运行时解析器不一致"的验证（如 PHP 序列化过滤器绕过），把 PHP5 signed length 候选标记必须远程验证，避免本地新版误杀——是很有深度的领域专门化设计。
 
-### 架构分层
+## 3. 核心架构
 
-```
-vulnclaw/
-├── cli/                # CLI/TUI 入口
-├── agent/              # Agent 核心（最重）
-│   ├── solver.py       #   OODA 求解引擎（v0.4.0 新增）
-│   ├── blackboard.py   #   Fact/Intent 黑板图
-│   ├── reasoning_state.py  # 结构化推理状态
-│   ├── reflexion.py    #   自适应反思引擎
-│   └── recon_tools.py  #   v0.4.1 新增信息收集工具链
-├── mcp/                # MCP 编排
-│   ├── registry.py     #   服务注册
-│   ├── lifecycle.py    #   生命周期管理
-│   └── router.py       #   自然语言→工具路由
-├── skills/             # 21 个渗透 Skill
-│   ├── core/           # 7 核心 Skill
-│   └── specialized/    # 14 专项 Skill
-├── plugins/            # 漏洞检测插件体系（v0.4.0 新增）
-├── kb/                 # 安全知识库
-├── report/             # 报告生成器
-├── config/             # Pydantic 配置
-├── web/                # FastAPI Web UI
-└── target_state/       # 目标状态继承
-```
+新仓 888 路径，`vulnclaw/agent/` 下有 40+ 模块，已从旧版 solver/blackboard 两件套扩展为完整 Agent 平台：
 
-### 求解引擎 v0.4.0 核心重构
+- **求解层**：`agent/solver.py`（843 行，solve 主引擎）、`agent/team.py`（627 行，角色团队规划与自适应委派）、`agent/subagent/`（service/solve/merge/budget/tooling/models/integration 六个模块）。
+- **状态与上下文**：`agent/agent_graph.py`（AgentGraph/AgentOutcome/FanOutCaps）、`agent/context_vault.py`（538 行，上下文保管库）、`agent/context_budget.py`、`agent/agent_state.py`、`agent/runtime_state.py`、`agent/reasoning_state.py`。
+- **约束与安全**：`agent/constraint_policy.py`、`agent/exec_gate.py`、`agent/hackerone_scope.py`、`agent/anti_loop.py`、`agent/correction_layer.py`——把"授权边界/执行闸门/反循环/纠错层"做成独立模块。
+- **能力与工具**：`agent/builtin_tools.py`、`recon_tools.py`、`network_scan.py`、`finding_parser.py`、`finding_similarity.py`、`llm_client.py`、`streaming.py`、`think_filter.py`、`token_counter.py`；内置工具含 `http_probe_batch` / `python_execute` / `shell_command` / `source_extract` / `runtime_diff_probe` / `nmap_scan` / `crypto_decode` / `brute_force_login` / `evidence_list/search/view`。
+- **代码审计子系统**：`vulnclaw/codescan/`（scanner/rules/report/stream）——从"网络目标渗透"扩展到"源码静态审计"。
+- **入口**：`cli/`（main/tui/wizard/config_panel/user_intent/approval_channel/experience_ops 等）+ `frontend/`（TS/Vite Web 端）。
 
-这是读懂 VulnClaw 最重要的模块。用 README 没有直接说的方式解释：
+## 4. 应用场景与启发（重点章节）
 
-**固定轮数工作流（旧版，`session.engine=rounds`）：**
-```
-循环 N 轮：
-  1. 提一个 action
-  2. 执行工具
-  3. 分析结果
-  → 如果模型笨，可能 Round 3 还在看 Round 1 看过的页面
-```
+- **授权渗透测试 / CTF / SRC 赏金**：CTF Web/Crypto/Misc 专项 skill + 赏金 scope-guard；配合 `session.engine=team` 可做多角色协同摸底。
+- **代码审计**：`codescan/` 子系统把能力从网络目标延伸到源码静态扫描，扩大适用范围。
+- **给同类需求的思路**：
+  - **"引擎可切换"的架构很值得借鉴**：solve/team/rounds 三种引擎共存、默认用最强的、旧的留作回退——给 Agent 系统做架构升级时，用配置项保留旧引擎降级路径，比直接替换更稳。
+  - **"角色团队 + 依赖图 + 预算"**（TeamStep.depends_on + FanOutCaps + subagent budget）是把单 Agent 扩展到多 Agent 协同的通用骨架，可迁移到任何需要并行分工的 Agent 任务（调研、代码审查、数据分析）。
+  - **"证据闸门 + 独立验证"**是所有"Agent 报告关键结果"场景的必需品——财务、医疗、代码审查都应让结论与实际工具输出交叉验证，而非采信 Agent 自述。
 
-**目标驱动求解（新版，默认）：**
-```
-黑板图状态：
-  - Fact: 已确认的事实（"目标是 example.com"、"端口 8080 开放"）
-  - Intent: 待验证的探索方向（"测 SQL 注入"、"查 CVE-2024-xxx"）
+## 5. 源码深度解读（真实源码，克制代码量）
 
-OODA 循环：
-  REASON → 读取全图，当前目标接近程度
-  → 达成? / 提出新 Intent / 不提出
-  → EXPLORE → 取一个 Intent → 工具执行 → 写回 Fact
-  → 终止：目标达成 / 探索前沿耗尽 / 超预算
-
-结构杜绝打转：
-  "首页是登录框"一旦成为 Fact → Reason 不会再提"去看首页"
-  → 而是提"测 SQL 注入"。每个 Intent 领取后标记 concluded/abandoned
-```
-
-### 证据闸门（核心代码，`solver.py` 简化）
+**① 角色团队规划（`vulnclaw/agent/team.py`，真实代码结构）**
 
 ```python
-# 关键设计：所有工具输出写入 evidence_buffer
-# explore() 结论中的 flag 必须与 evidence_buffer 文本逐字符匹配
-# 不匹配 → 判定幻觉，丢弃，标记 [未验证]
-# 完成闸门：Reason 声称"目标达成"时
-#   若目标需要 flag 但 evidence 中未出现 → 拒绝完成、继续探索
+TeamRole = Literal["adviser", "researcher", "developer", "executor"]
+TeamDecisionAction = Literal["continue", "replan", "stop"]
+
+@dataclass(frozen=True)
+class TeamStep:
+    role: TeamRole
+    objective: str
+    done_when: str
+    depends_on: tuple[int, ...] | None = None
 ```
+`TeamPlan` 带 `fallback_used` 标记，`TeamRunResult` 记录 `worker_results` / `adviser_decisions` / `replans_used` / `stopped_by_adviser`——adviser 可中途 stop 整轮，把"人类主管"的判断力注入多 Agent 循环。
 
-### 自适应反思引擎（L0-L4 Payload 升级策略）
+**② 求解引擎（`vulnclaw/agent/solver.py`，843 行）**
 
-```
-失败自动分类：
-  - 环境限制（WAF/防火墙）
-  - 路径错误（端点不存在）
-  - 参数错误（payload 格式不对）
-  - 信息不足（需要更多信息）
+从旧版 OODA 黑板图扩展而来，配合 `agent_graph.py` 的 `AgentGraph` 与 `FanOutCaps`（扇出上限）控制并行度；证据闸门逻辑在真实代码中由 `evidence_search/view` 等工具与执行闸门 `exec_gate.py` 配合实现。
 
-Payload 升级路径：
-  L0: 原始 payload
-  L1: URL 编码
-  L2: 双写注释
-  L3: Unicode/hex 编码
-  L4: 多层混淆 / 换攻击面
+**③ 上下文保管库（`vulnclaw/agent/context_vault.py`，538 行）**
 
-Persistent 模式跨周期保留失败记忆（reflexion 引擎）
-```
+大块工具输出不直接塞进上下文，而是存入 vault 按需检索（`evidence_list/search/view`），配合 `context_budget.py` 做预算管理——这是长会话 Agent 防止上下文爆炸的关键工程手段。
 
-## 💡 应用场景与启发
+## 6. 社区口碑
 
-### 典型使用场景
+- **规模增长**：4.1k⭐（较旧报告 1.1k 增长明显）/ 578 fork / 17 open issues，中文安全社区活跃。
+- **一手 Issue 画像**（`gh api` 拉取的真实 issue）：
+  - `#309 [open]` "Completion gate accepts any WORD{...} as verified flag → false 'Goal achieved' (ENV{HTTP_REFERER} case)"——**证据闸门被绕过的真实 bug**，社区发现"任意 WORD{} 都被当成 flag"，直指反幻觉机制的边界；
+  - `#311 / #313 [open]` "moonshot 预设 kimi-k3 请求总带 temperature，Kimi 接口会拒绝"——模型参数兼容问题，同类 AutoFigure 的 #35 也遇到，反映国产新模型对接的共性坑；
+  - `#310 [open]` "--stream 收尾对 verified_claims 切片崩溃：get_summary() 返回 int"——流式收尾的类型 bug；
+  - `#315/#316 [open]` 支持 OpenRouter/OpenCode Zen 免费模型目录——国内用户降本诉求；
+  - `#307 [closed]` "structured finding submission with mandatory independent verification"——结构化漏洞上报与强制独立验证已合并。
+- **定位声明**：README 明示 `Scope-Authorized_Only`，强调仅授权测试；作者响应积极（已修多个 issue），但核心复杂度上升后，边界类 bug（#309 证据闸门绕过）值得持续关注。
 
-- **授权渗透测试**：`vulnclaw run target.com` 一键进入自动渗透，适合红队快速摸底
-- **CTF 竞赛**：内置 CTF Web/Crypto/Misc 专项 Skill + War Stories（实战复盘记录），命令 `vulnclaw solve ctf.site --goal "拿到flag"`
-- **安全教学**：TUI 工作台的"安全边界"配置（允许/禁止动作），适合教学环境安全演示
-- **SRC 漏洞挖掘**：secknowledge-skill + 180 文档的 OWASP/AI/MCP 安全知识库
-- **持续性红队**：`vulnclaw persistent target.com` 每周期 100 轮，最多 10 周期，自动生成增量报告
-
-### 可借鉴的解决方案模式
-
-1. **"状态空间搜索"取代"轮数工作流"** — 这是 VulnClaw 最有启发的一点。任何需要 Agent 持续探索的任务（渗透测试、漏洞扫描、数据采集）都可能受益于 Fact/Intent 黑板图模式——比固定轮数更鲁棒、不会空转
-2. **证据闸门模式** — 所有 Agent 产出必须与工具实际输出交叉验证。这个模式适用于任何需要 Agent 精确报告结果的场景（财务分析、代码审查、学术研究）
-3. **L0-L4 Payload 渐进升级** — 失败不是一次性的，而是分层升级策略。这是 Agent 弹性设计的模板
-
-### 同类需求的可参考思路
-
-如果你也在做"AI + 安全"类工具（或任何 AI 执行关键任务的工具）：
-
-- **不要相信 Agent 的自我报告** — 证据闸门是必需品。Agent 会编造结果（LLM hallucination），必须用实际工具输出验证
-- **把失败分类，而不是统一重试** — L0-L4 渐进策略比"重试 3 次"聪明多了。环境限制就换攻击面，参数错误就改 payload 格式
-- **中文社区是一个差异化优势** — 中文 Issue 讨论（QQ 群 954402631）、中文 README、中文 war stories。VulnClaw 是少数深度拥抱中文安全社区的 AI 渗透工具
-
-## 🧠 核心源码解读（克制代码量）
-
-### 模块 1：solver.py — OODA 求解引擎（v0.4.0 核心）
-
-```python
-# 简化骨架：solve() 主循环
-async def solve(self, goal: str):
-    while steps < max_steps:
-        # REASON: 读全图，判断下一步
-        action = await self.reason(blackboard, goal)
-
-        if action.type == "complete":
-            if self.evidence_contains(goal_flag):
-                return Verdict(success=True, ...)
-            else:
-                continue  # 拒绝假完成
-
-        if action.type == "intent":
-            intent = action.intent
-            # EXPLORE: 执行探索
-            evidence = await self.explore(intent)
-            # 写回 Fact
-            blackboard.add_fact(intent.target, evidence)
-            intent.mark_concluded()
-
-        if action.type == "stuck":
-            return Verdict(success=False, ...)
-```
-
-关键设计：证据闸门 `evidence_contains()` 扫描所有录制输出，不是 Agent 自己说"拿到了"就算数。
-
-### 模块 2：blackboard.py — Fact/Intent 黑板图
-
-```python
-# 简化骨架
-class Fact:
-    content: str          # 事实内容
-    source: str           # 来源工具
-    confidence: float     # 置信度
-
-class Intent:
-    target: str           # 探索目标
-    status: str           # pending/concluded/abandoned
-    evidence: list[str]   # 执行证据
-
-class Blackboard:
-    facts: dict[str, Fact]
-    intents: dict[str, Intent]
-    concluded: set[str]   # 已完成的 Intent（防止重复）
-```
-
-### 模块 3：reflexion.py — L0-L4 自适应升级
-
-```python
-# 简化骨架
-LEVELS = ["raw", "url_encode", "double_comment", "unicode_hex", "multi_obfuscation"]
-
-class ReflexionEngine:
-    def classify_failure(self, error: str) -> str:
-        if "WAF" in error or "blocked" in error:
-            return "env_limit"
-        if "404" in error or "not found" in error:
-            return "path_error"
-        if "syntax" in error or "invalid" in error:
-            return "param_error"
-        return "info_missing"
-
-    def escalate(self, failure_type: str, current_level: int):
-        if current_level < 4:
-            return LEVELS[current_level + 1]
-        return "switch_attack_surface"
-```
-
-## 📐 架构决策与设计哲学
-
-### v0.4.0 — "求解引擎"取代"工作流"
-
-这是最核心的设计转变。从 15 行配置可开关：
-
-```
-session.engine = solve    # 目标驱动（默认）
-# session.engine = rounds  # 旧固定轮数（回退选项）
-```
-
-作者在 README 中明确说：**"为什么结构上杜绝打转"**——这不是调参问题，而是架构问题。一旦一个 Fact 被确认，Reason 不会重复提出同一个方向。
-
-### 中文生态定位
-
-VulnClaw 是目前唯一一个：
-- 所有 LLM Provider 都有中文厂商（MiniMax/DeepSeek/智谱/千问/豆包）
-- 中文 Issue 活跃，"报告在哪里看？"（Issue #5）、"工具被约束了"（Issue #45）显示真实的用户使用反馈
-- 没有强调"出海"而是深耕中文安全社区
-
-## 🌐 全网口碑画像
-
-### 好评共识
-
-| 来源 | 评价 |
-|------|------|
-| TxtMix 技术博客 | "把渗透测试建模为黑板图 + OODA 状态空间搜索" — 架构设计受认可 |
-| CSDN（2026-04） | "让安全测试像聊天一样简单" — 入门门槛低是最大卖点 |
-| CSDN 深度评测（2026-04） | "传统自动化工具依赖预定义脚本，缺乏动态调整能力" — VulnClaw 的 LLM 驱动能力被认可 |
-| GitHub | 1.1k Star / 168 Fork / 活跃的 Issue 讨论（8 个 open，其中多个有讨论） |
-
-### 差评共识 & 踩坑高发区
-
-- **弱模型能力边界** — Issue #3 讨论 DeepSeek V4-Pro 的 Max 模式和 1M 上下文激活问题，说明国产模型对接有适配成本
-- **约束漂移** — Issue #4 "渗透限制在随着 round 次数增加约束力不断下降" — 长会话中 Agent 可能逐渐偏离安全边界
-- **工具冲突** — Issue #45 "工具被约束了" — 动作约束有时误拦截合法工具调用
-
-### 活跃的社区互动
-
-作者响应积极（v0.4.1 已修复 #45 工具约束问题）。Issue 分为两类：功能请求（#25 动态注入提示词、#39 登录后内容测试）和 Bug 报告——反映出真实用户的使用场景。
-
-## ⚔️ 竞品对比
+## 7. 竞品对比 + 核心研判
 
 | 维度 | VulnClaw | PentestGPT | burpgpt (PortSwigger) |
 |------|---------|-----------|---------------------|
-| **核心定位** | 独立 CLI AI 渗透测试 Agent | ChatGPT 辅助渗透 | Burp Suite 插件 |
-| **语言** | Python（原生）| 提示词集 | Java（插件）|
-| **MCP** | ✅ 内置 4 服务（fetch/memory/chrome/burp）| ❌ | ❌ |
-| **LLM 提供商** | 13 个（含 10 个中文厂商）| 限 OpenAI | 限 OpenAI |
-| **求解引擎** | 目标驱动（Fact/Intent OODA）| 固定轮数 | 固定轮数 |
-| **反幻觉** | ✅ 证据闸门 | ❌ | ❌ |
-| **PoC 生成** | ✅ 结构化 + Python | ❌ | ❌ |
-| **Web UI** | ✅ FastAPI | ❌ | ✅ Burp 原生 |
-| **中文社区** | ✅ 深度（QQ 群 + 中文 README）| ❌ | ❌ |
+| 核心定位 | 独立 CLI/Web AI 渗透 Agent | ChatGPT 辅助渗透 | Burp Suite 插件 |
+| 引擎 | solve/team/rounds 三态 + subagent | 固定对话 | 固定 |
+| 多 Agent | ✅ team 角色团队 + 子代理 | ❌ | ❌ |
+| 授权边界 | ✅ hackerone scope-guard / 执行闸门 | 弱 | 依赖 Burp |
+| 代码审计 | ✅ codescan 子系统 | ❌ | ❌ |
+| 反幻觉 | ✅ 证据闸门 + 独立验证 | ❌ | ❌ |
 
-**选择建议**：要独立运行的 AI 渗透 Agent → VulnClaw。只想 ChatGPT 辅助 → PentestGPT。已经深度使用 Burp → burpgpt。
+**研判**：VulnClaw 已从"单一 AI 渗透 CLI"演进为"多引擎 + 多角色 + 证据治理"的 Agent 平台，架构完整度显著高于同类；**但能力越强越依赖授权边界**——README 明确只做授权测试、未导入破限内容，使用者须自行确保合规。**风险**：Issue #309 暴露"证据闸门接受任意 WORD{...} 作为 flag"的误判 bug（ENV{HTTP_REFERER} 场景），说明反幻觉仍需打磨；多个内置工具 + 多 provider 的参数兼容（如 temperature）也需按模型调参。**适用**：授权红队、CTF、SRC 赏金、代码审计；不建议用于任何未授权目标。
 
-## 🎯 核心研判
+## 8. 关键文件路径速查
 
-### 项目优势
-- **v0.4.0 求解引擎是差异化的关键** — "目标驱动"而非"轮数计数"让 VulnClaw 对弱模型比竞品更友好
-- **最深的中文安全 AI 集成** — 13 个 Provider 中有 10 个是国内厂商，是真正的"国产替代"选择
-- **社区活跃度健康** — 真实的 Issue 讨论、活跃的 QQ 群、持续的版本迭代（v0.3.2 → v0.4.1 在 2 个月内完成）
-
-### 项目风险
-- **持续发展依赖作者单人维护** — `iamloli@foxmail.com` 的单人项目，长期可持续性存在不确定性
-- **"Alpha"状态** — pyproject.toml 标记 Development Status 3-Alpha，距生产级还有距离
-- **弱模型适配仍不完美** — DeepSeek/MiniMax 的「证据闸门」虽然减少幻觉，但弱模型"无新发现就空转"的问题需要更多优化
-- **法律风险** — 作为渗透工具，存在滥用风险。作者有安全声明但缺乏技术层面的约束（如目标授权验证）
-
-### 趋势判断
-- **快速上升期** — 2026-04 创建至今 1.1k Star，v0.4.0→v0.4.1 迭代快，有明确的版本规划。专注中文安全社区的策略非常讨巧
-- 潜在增长点：Web UI（v0.4.1 新增）和持续渗透模式（persistent mode）让非技术用户也能使用
-
-## 📂 关键文件路径速查
-
-| 文件 | 说明 |
-|------|------|
-| `vulnclaw/agent/solver.py` | 核心求解引擎（OODA + Fact/Intent 黑板图）|
-| `vulnclaw/agent/blackboard.py` | 黑板图数据结构 |
-| `vulnclaw/agent/reflexion.py` | 自适应反思引擎（L0-L4）|
-| `vulnclaw/agent/recon_tools.py` | v0.4.1 信息收集工具链 |
-| `vulnclaw/agent/builtin_tools.py` | 内置工具（crypto_decode 等）|
-| `vulnclaw/mcp/lifecycle.py` | MCP 服务生命周期管理 |
-| `vulnclaw/cli/main.py` | Typer CLI 入口 |
-| `vulnclaw/kb/store.py` | 安全知识库 |
-| `vulnclaw/plugins/` | 漏洞检测插件目录 |
-| `vulnclaw/skills/specialized/` | 14 个专项渗透 Skill |
-| `pyproject.toml` | 依赖 + 发布配置 |
-| `docs/mcp-deployment.md` | MCP 部署文档 |
+- `vulnclaw/agent/solver.py`（843 行）— solve 主引擎
+- `vulnclaw/agent/team.py`（627 行）— 角色团队规划与委派（本报告源码依据）
+- `vulnclaw/agent/subagent/` — 子代理（solve/merge/budget/tooling/service/models/integration）
+- `vulnclaw/agent/agent_graph.py` · `agent_graph` 的 `AgentGraph`/`AgentOutcome`/`FanOutCaps` — 图与扇出控制
+- `vulnclaw/agent/context_vault.py`（538 行）· `context_budget.py` — 上下文保管与预算
+- `vulnclaw/agent/{constraint_policy,exec_gate,hackerone_scope,anti_loop,correction_layer}.py` — 约束/执行闸门/授权边界/反循环/纠错
+- `vulnclaw/agent/{builtin_tools,recon_tools,network_scan,finding_parser,runtime_diff_probe}.py` — 能力与工具
+- `vulnclaw/codescan/` — 源码静态审计子系统
+- `vulnclaw/cli/` · `frontend/` — CLI/TUI 与 Web 前端
+- README（新仓 `Netw0rkNoob/VulnClaw`）— 引擎配置、工具清单、安全声明
