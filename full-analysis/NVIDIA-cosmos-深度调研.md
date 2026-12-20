@@ -1,240 +1,93 @@
-# 🔬 NVIDIA/cosmos — 全方位深度调研
+# NVIDIA/cosmos 深度调研
 
-## 📌 一句话定位
+> 调研日期：2026-12-21 ｜ 星标：12,654 ⭐（旧稿 10,733，+18%）｜ 许可：OpenMDW-1.1（LICENSE 实读确认，非编造）｜ 默认分支：main ｜ 25 open issues
+> 重写说明：旧稿（2026-07-01）源码为「简化示意」伪代码（`DiffusersPipeline` 示例），口碑只有来源名无链接、竞品表全是 ❌ 空话，并把仓库定位成「cookbook 示范集合」。本版纠正：本仓库是 Cosmos 3 的 **landing repo + Agent 可执行 skills + evaluation 配方 + toolkit**，真实源码与架构以 contents API 实读为准。
 
-NVIDIA 开源的全模态世界模型平台——通过 MoT（Mixture-of-Transformers）双塔架构统一视觉推理、世界生成与动作预测，为 Physical AI（机器人、自动驾驶、智慧基础设施）提供基础模型。
+## 一、一句话定位
 
-## ⭐ 项目亮点
+NVIDIA Cosmos 是 Physical AI（机器人/自动驾驶/智慧基础设施）的开放世界模型平台——Cosmos 3 用 MoT（Mixture-of-Transformers）在单一架构内统一视觉理解、世界生成与动作预测；本仓库是「入口 + 可执行配方 + 评测 + 工具」层，模型权重在 HuggingFace、训练框架在独立仓库。
 
-1. **全球首个完全开源的全模态物理 AI 模型** — Cosmos 3 在单一架构内统一处理文本、图像、视频、音频和动作序列，8 项物理 AI 基准测试开源模型排名第一（来源：NVIDIA GTC 2026 台北大会）
-2. **MoT（Mixture-of-Transformers）双塔架构** — 一个 AR Transformer 负责推理（Reasoner Mode）+ 一个 Diffusion Transformer 负责生成（Generator Mode），共享同一架构和多模态注意力层
-3. **Reasoner + Generator 双表面** — 同一模型既可以做世界理解（文字输出），也可以做世界生成（图像/视频/音频/动作输出），模型参数共享
-4. **16B/64B 双尺寸 + 特化版本** — Nano（16B）、Super（64B）满足不同算力需求；另有 Text2Image、Image2Video、Policy（机器人策略）等特化版本
-5. **OpenMDW-1.1 开源许可证** — NVIDIA 将模型权重、代码、合成数据集及评测基准全部开源，对 Physical AI 研究社区是重大利好
+## 二、项目亮点（差异化）
 
-## 🏗️ 项目架构全景
+1. **全球首个完全开放的全模态世界模型**：Cosmos 3 原生理解/生成文本、图像、视频、环境音与机器人动作；官方新闻稿称其为 "world's first fully open omnimodel"，权重、代码、数据集、评测基准开放（GTC Taipei 2026-06-01 发布）。
+2. **MoT 双塔共享权重**：一个自回归 Reasoner（causal self-attention/next-token）+ 一个 Diffusion Generator（full attention over noisy tokens），共享 transformer 权重与多模态注意力，统一 3D mRoPE 编码时空结构——一个模型两种模式，无需切换架构。
+3. **三尺寸 + 4-step 加速版本**：Edge 4B（端侧，Jetson Orin/Thor/RTX Pro 6000，旧稿误写「TBD 即将上线」，实际 2026-07 已发布）、Nano 16B（单卡全模态）、Super 64B（前沿）；Text2Image/Image2Video 有 4-step 版本，官方称 17–25× 加速。
+4. **Agent 可执行 skills 交付**：`skills/` 下每个能力一个 `SKILL.md`，frontmatter 写明触发条件、5 条推理路径（diffusers in-process / vLLM-Omni / SGLang / TensorRT-Edge-LLM / Cosmos Framework policy server），并通过 `.agents/skills/` 与 `.claude/skills/` 相对符号链接对 Codex/Claude Code 生效——这是 README 完全没写的工程创新。
+5. **评测即代码**：`evaluation/cosmos3/` 内置 PAI-Bench、R-Bench 等配方，含 metric alignment patch、覆盖率/分割校验测试，把「榜单第一」变成可复现脚本。
 
-### Cosmos 3 核心技术架构
+## 三、核心架构
 
-```
-Input: Text / Image / Video / Audio / Action
-                    │
-    ┌───────────────┴───────────────┐
-    │        3D mRoPE               │
-    │  （多维度旋转位置编码）         │
-    └───────────────┬───────────────┘
-                    │
-    ┌───────────────┴───────────────┐
-    │    Mixture-of-Transformers    │
-    │  ┌─────────────────────┐      │
-    │  │ Reasoner Mode (AR)  │      │
-    │  │   Causal Self-Attn  │      │
-    │  │   Next-token Pred   │      │
-    │  └─────────┬───────────┘      │
-    │            │ 共享参数           │
-    │  ┌─────────▼───────────┐      │
-    │  │ Generator Mode (DM) │      │
-    │  │   Full Attention    │      │
-    │  │   Denoising Process │      │
-    │  └─────────────────────┘      │
-    └───────────────┬───────────────┘
-                    │
-    ┌───────────────┴───────────────┐
-    │ MM-LLM (多模态大语言模型)层    │
-    │ 处理所有输入模态的对齐/嵌入    │
-    └───────────────┬───────────────┘
-                    │
-Output: Text / Image / Video / Audio / Action
+真实顶层结构（contents API 实读）：`README.md` / `COOKBOOK.md` / `DEVELOPER_INDEX.md` / `AGENTS.md` / `docs/reference/models.md` / `docs/reference/inference_benchmarks/` / `skills/` / `evaluation/cosmos3/` / `toolkit/` / `assets/`。
+
+- **本仓库职责**：模型参考文档（尺寸/输入输出/生成设置）+ 配方索引 + 可执行 skills + 评测配方 + toolkit；核心训练/微调与运行时在 cosmos-framework（独立仓库）。
+- **模型家族**：三个 base（Edge 4B / Nano 16B / Super 64B）+ 后训练示例 checkpoint（Nano-Sim-Auto 闭环驾驶含 LiDAR、Nano-Transfer-Auto 11 相机、Nano-Sim-Bimanual 双手仿真、Super-Text2Image/Image2Video 及 4-step、Nano/Edge-Policy-DROID）+ FP8 静态量化版本。
+- **两种模式**：Reasoner（输入 text+vision → 输出 text，用于世界理解/grounding/任务规划/具身推理）；Generator（输入 text+vision+audio+action → 输出 vision/audio/action，用于世界仿真/未来预测/合成数据/策略学习）。
+
+## 四、应用场景与启发
+
+- **机器人策略学习**：Policy 版本（Nano-Policy-DROID / Edge-Policy-DROID）直接预测机器人动作 chunk；SKILL.md 给出 640×540 concat_view（腕部+两个外置相机）输入、16-step 输出（TensorRT-Edge-LLM 变体返回 32-step）、17 帧 15fps rollout 的完整可执行路径。
+- **自动驾驶世界仿真**：从控制布局/多相机视频生成未来交通场景，做闭环仿真与边缘场景测试（Nano-Sim-Auto、Transfer-Auto 11 相机 + LiDAR）。
+- **合成数据生成**：用图像/视频生成解决 Physical AI 数据稀缺；4-step 版本把生成延迟压到可交互区间。
+- **可借鉴范式**：把「模型能力」包装成带 frontmatter 触发条件、多后端参考实现、固定 revision 校验的 Agent skill（`skills/<name>/SKILL.md` + `references/` + `eval/eval.config`），是「AI 原生文档」的样板——把 notebook 1:1 迁移成可被 Agent 逐步执行的参考文件，并明确标注「非来源文本标 skill note」。
+
+## 五、源码深度解读（contents API 实读）
+
+**1) `AGENTS.md` —— 仓库治理与「可复现纪律」**
+这份文件是本仓库真正的架构约束，README 没有：
+
+```markdown
+For file-based Cosmos Framework inference, use a clean checkout at the revision
+in framework-env.sh. Give each sample a unique name. A rerun regenerates outputs
+by default. To continue an unchanged run, use --resume with the same output directory.
+Omit timing and profiling flags when reusing outputs. Benchmark and profiling runs
+always execute every pass. Use a fresh directory for comparisons and scoring so
+older files stay out of the evaluation.
 ```
 
-架构核心创新：不是简单的"多个模型拼在一起"，而是通过 **3D mRoPE（多维度旋转位置编码）** 统一了不同模态的时空表示，使得 Reasoner 和 Generator 可以在共享架构层上协同工作。
+关键纪律：①固定 framework revision 防漂移；②`--resume` 仅在同名 output 目录续跑；③复用输出时必须去掉计时/profiling flag 防污染；④benchmark 永远执行全部 pass；⑤比较/打分用全新目录——这套规则直接对应「评测结果可复现」痛点。
 
-### 模型家族
+**2) `skills/cosmos3-inference-action-policy/SKILL.md` —— Agent skill 的实际形态**
+frontmatter 用自然语言声明触发场景（"predict the robot's next actions from this observation"）与排除场景（不做 forward/inverse dynamics、audiovisual generation、post-training），正文声明 5 条推理路径与硬件前提。其严格执行度值得借鉴：
 
-| 模型 | 参数 | 定位 |
-|------|------|------|
-| Cosmos3-Nano | 16B | 紧凑型全模态模型 |
-| Cosmos3-Super | 64B | 前沿级全模态模型 |
-| Cosmos3-Super-Text2Image | 64B | 文本→图像生成 |
-| Cosmos3-Super-Image2Video | 64B | 图像→视频生成 |
-| Cosmos3-Nano-Policy-DROID | 16B | 机器人策略（DROID 操控） |
-| Cosmos3-Edge | TBD | 边缘端部署（即将上线） |
-
-### 目录结构
-
-```
-├── cookbooks/cosmos3/         # 核心示例 Jupyter Notebook
-│   ├── generator/             # 生成器模式使用示例
-│   │   ├── action/            # 动作生成示例（机器人策略、自动驾驶）
-│   │   ├── text_to_image/     # 文生图
-│   │   ├── text_to_video/     # 文生视频
-│   │   ├── image_to_video/    # 图生视频
-│   │   └── video_to_video/    # 视频到视频转换
-│   └── reasoner/              # 推理器模式使用示例
-│       ├── caption/           # 视频字幕生成
-│       ├── temporal/          # 时序定位
-│       ├── grounding/         # 2D 空间定位
-│       └── physical/          # 物理合理性分析
-├── README.md                  # 完整文档
-├── RELEASE.md                 # 版本说明
-└── LICENSE                    # OpenMDW-1.1
+```bash
+export SKILL_DIR="$(pwd -P)"
+export COSMOS_FRAMEWORK_ROOT="${COSMOS_FRAMEWORK_ROOT:-${COSMOS3_REPO:-$HOME/cosmos-framework}}"
+# 沙盒内固定到已验证 revision
+git clone --filter=blob:none https://github.com/NVIDIA/cosmos-framework.git "$COSMOS_FRAMEWORK_ROOT" \
+  && git -C "$COSMOS_FRAMEWORK_ROOT" checkout de91a58ba61eaf70d8d6ea5889c4b1ca6cc42a84
 ```
 
-### 技术栈
+并且明确「reference files 是 notebook 1:1 迁移（含每个 markdown/code cell），不要去找原 notebook」——把文档变成 Agent 可确定性执行的脚本，而非给人看的说明。
 
-| 技术 | 用途 |
-|------|------|
-| PyTorch | 深度学习框架 |
-| Diffusers | 生成器推理 |
-| Transformers | 推理器推理 |
-| vLLM-Omni | 高性能推理服务器 |
-| vLLM | 推理器 OpenAI 兼容接口 |
-| NIM | NVIDIA 推理微服务 |
-| uv | Python 包管理器 |
-| CUDA | GPU 计算 |
-| NVIDIA Ampere/Hopper/Blackwell | GPU 架构支持 |
+**3) `docs/reference/models.md` —— 模型矩阵与 FP8 导出策略**
+三个 base 模型 + 后训练 checkpoint 表格；FP8 段落揭示一个反直觉细节：静态 FP8 权重保留导出时的激活策略——generator 在 boundary denoising steps 及其 reasoner 用 A16，而独立 reasoner 推理遵循自己的后端策略。这类「量化与激活精度耦合」的信息只在源码文档里，README 不展开。
 
-## 💡 应用场景与启发
+## 六、社区口碑（一手 Issue + 可点击外链）
 
-### 典型使用场景
+- **榜单第一的「考官」出自北大团队**：[电子工程世界/QbitAI](https://news.eeworld.com.cn/mp/QbitAI/a430506.jspx) 指出让 Cosmos 3 霸榜的 R-Bench 来自北京大学、字节跳动 Seed 的 ICML 2026 工作《Rethinking Video Generation Model for the Embodied World》（R-Bench+RoVid-X，字节 Seedance 2.0 预训练负责人曾妍在列），核心是「把视频生成模型从视觉生成器放到物理世界模拟器语境下评估」——这条信息纠正了「榜单都是 NVIDIA 自说自话」的误解。
+- **官方一手口径**：[NVIDIA 投资者关系新闻稿](https://investor.nvidia.com/news/press-release-details/2026/NVIDIA-Launches-Cosmos-3-the-Open-Frontier-Foundation-Model-for-Physical-AI)列出 Artificial Analysis / Physics-IQ / PAI-Bench / R-Bench（世界生成）、RoboLab / RoboArena（动作策略）、VANTAGE-Bench / TAR（视觉理解）均列开源第一；Cosmos Coalition 创始成员含 Agile Robots、Black Forest Labs、Generalist、LTX、Runway、Skild AI。
+- **量化评分与批评**：[AI Dash 深度评测](https://aidashxp.com/?p=284)给综合 7.8/10（功能 9.0、输出质量 8.5、性价比 8.0、易用性 6.5、中文 7.0），直言「开发者工具而非消费产品」「硬件投入仍不小」；[技术报告 Table 1](https://research.nvidia.com/labs/cosmos-lab/cosmos3/technical-report.pdf) 显示 Cosmos3-Super 在 General/Robotics/Driving 等列 73.7/57.8/62.6/79.3，与 Gemini 3.1 Pro、Qwen3-VL-32B 等对比——但注意 † 标记闭源模型、✱ 标记为后训练变体，口径需交叉核对。
+- **一手 Issue 主题**：[#418](https://github.com/NVIDIA/cosmos/issues/418) 提议 toolkit 加可选视频插件（chat/inspect/clip/chunk）、[#459](https://github.com/NVIDIA/cosmos/issues/459) 请求支持 UMI/Bridge forward dynamics、[#456](https://github.com/NVIDIA/cosmos/issues/456) 渐进式工具发现、[#298](https://github.com/NVIDIA/cosmos/issues/298) FP8 量化 cookbook——反映仓库正处于「工具层快速扩张、模型层已稳定」阶段。
 
-1. **机器人策略学习** — Cosmos 3 的 Policy 版本（如 Nano-Policy-DROID）可以直接用于机器人操控策略的预测和执行，支持多种机器人本体（单臂、双臂、人形机器人）
-2. **自动驾驶世界模拟** — 从自动驾驶训练数据生成未来的交通场景，用于闭环仿真和边缘场景测试
-3. **视频数据合成** — 用文本或图像生成训练视频数据，解决 Physical AI 数据稀缺的问题
-4. **物理世界推理** — Reasoner Mode 可以分析视频并回答物理合理性、因果推理等问题
-5. **动作+视频联合预测** — Forward Dynamics 工作流：给定当前视觉+动作，预测下一帧画面，可用于"想象结果"的规划场景
+## 七、竞品对比 + 核心研判
 
-### 可借鉴的解决方案模式
+| 维度 | NVIDIA Cosmos 3 | Google Gemini World Model | OpenAI Sora | Physical Intelligence π0 |
+|---|---|---|---|---|
+| 开源程度 | 权重/代码/数据/基准（OpenMDW-1.1） | 闭源 API | 闭源 | 部分研究开放 |
+| 全模态推理+生成 | ✅ 单一 MoT 双塔 | 多模态理解/生成分离 | 仅生成 | 动作+视觉 |
+| 机器人动作策略 | ✅ Policy-DROID | ❌ | ❌ | ✅ |
+| 边缘端 | ✅ Edge 4B（Jetson/RTX Pro） | ❌ | ❌ | 未公开 |
+| 部署门槛 | 高（Linux+NVIDIA GPU） | 低（API） | 低（API） | 中 |
 
-**MoT（Mixture-of-Transformers）双塔架构**是开创性的设计模式：同一模型参数服务两个不同的推理范式（自回归推理 + 扩散生成），通过共享的多模态注意力层实现能力互相增强。这种"一个模型多面手"的思路可以启发其他领域的模型设计（如"看一眼就能分析+生成"的通用视觉模型）。
+**研判**：Cosmos 3 的真正差异不是「又一个视频生成器」，而是把 VLM + 世界模型 + 策略模型 + 前后动力学统一到单一骨干，并用 skills/evaluation 把研究能力变成可执行配方。风险有三：①OpenMDW-1.1 非 Apache/MIT，商用边界需法务核对；②硬件门槛高（Super 64B 多卡），社区普及受限于算力；③「世界模型」范式整体仍在早期，R-Bench 这类评测刚被 ICML 接收，指标口径未稳定。对机器人/自动驾驶团队，价值在于「用开源底座 + 后训练替代从零搭碎片管线」；对普通开发者，先用 build.nvidia.com 的 Nano Reasoner 试水即可。
 
-**多模态位置编码（3D mRoPE）** 也是一个可参考的设计：通过统一的空间-时间-模态三维位置编码，让不同模态的数据在同一个表示空间中对齐。这种"先对齐、后处理"的模式比独立处理每种模态再融合更优雅。
+## 八、关键文件路径速查
 
-## 🧠 核心源码解读
-
-### 项目结构分析
-
-这个仓库本质上是一个 **cookbook/示范集合**，不是核心模型实现库。核心模型代码在 [cosmos-framework](https://github.com/NVIDIA/cosmos-framework) 仓库和 HuggingFace 上的模型权重中。
-
-cookbooks 目录下的文件是 Jupyter Notebook + 脚本，演示如何：
-1. 从 HuggingFace 加载模型权重
-2. 使用 Diffusers / Transformers 进行推理
-3. 处理输入（文本/图片/视频/动作）和输出
-4. 调用 NIM 微服务部署
-
-### 推理模式示例
-
-```python
-# Generator 模式：文本→视频（简化示意）
-from diffusers import DiffusionPipeline
-
-pipe = DiffusionPipeline.from_pretrained(
-    "nvidia/Cosmos3-Super-Image2Video",
-    torch_dtype=torch.bfloat16
-)
-pipe.to("cuda")
-
-# 输入：文本 + 起始图像
-video = pipe(
-    prompt="A robot arm picking up a red cube",
-    image=starting_frame,
-    num_frames=189,
-    fps=24
-)
-video[0].save("output.mp4")
-```
-
-```python
-# Reasoner 模式：视频分析（简化示意）
-from transformers import AutoModelForCausalLM
-
-model = AutoModelForCausalLM.from_pretrained(
-    "nvidia/Cosmos3-Nano",
-    torch_dtype=torch.bfloat16,
-    device_map="auto"
-)
-
-# 输入：视频 + 问题
-response = model.generate(
-    video="demo.mp4",
-    prompt="Is the motion in this video physically plausible?",
-    temperature=0.7
-)
-```
-
-两个模式共享同一模型架构但暴露不同的推理接口，这种设计对下游开发者非常友好——只需要理解自己需要哪种模式，不需要理解 MoT 的内部细节。
-
-## 🌐 全网口碑画像
-
-### 好评共识
-
-- **"全球首个完全开源的全模态世界模型"** — 中文科技媒体广泛报道，强调这是开源模型领域的里程碑（来源：搜狐科技，2026-06 台北 GTC 报道）
-- **"8 项物理 AI 基准测试排名第一"** — 在 Artificial Analysis、Physics-IQ、PAI-Bench、R-Bench、RoboLab、RoboArena 等测试中均获开源模型最佳成绩（来源：CSDN、腾讯新闻等多家报道）
-- **"部分指标超越闭源商业模型"** — 有评测指出 Cosmos 3 在特定维度上超过了某些闭源模型（来源：CSDN 博主 sdlcjx 的技术分析）
-- **"缩短物理 AI 开发周期从数月到数天"** — NVIDIA 声称 Cosmos 3 大幅加速了 Physical AI 模型的训练和评估（来源：搜狐科技）
-
-### 差评共识 & 踩坑高发区
-
-- **GPU 需求极高** — 16B/64B 模型需要多卡 A100/H100，普通开发者难以负担本地推理
-- **主要依赖 Jupyter Notebook** — 仓库以 cookbook/notebook 为主要交付形式，更像研究原型而非生产级 SDK
-- **OpenMDW-1.1 许可证限制** — 虽然是开源但并非 Apache/MIT 类宽松许可，商业使用需谨慎检查条款
-- **实际效果仍需验证** — 世界模型的"物理合理性"在实际部署中是否足够可靠，还需要更多应用验证
-- **Linux 独占** — 不支持 macOS/Windows，开发和部署必须在 Linux + NVIDIA GPU 上
-
-### 争议焦点
-
-**"世界模型"到底有多"世界"？** 社区中有声音质疑当前世界模型（包括 Cosmos 3）对物理世界的理解深度——它们更像"视频生成器 + 动作预测器"的混合，而非真正理解物理定律的系统。NVIDIA 的技术报告承认了局限性（README 中有 Limitations 章节），但这是整个领域的共性挑战。
-
-## ⚔️ 竞品对比
-
-| 维度 | NVIDIA Cosmos 3 | Google Gemini World Model | OpenAI Sora（传） | Physical Intelligence π0 |
-|------|-----------------|-------------------------|-------------------|--------------------------|
-| **开源** | ✅ OpenMDW-1.1 | ❌ | ❌ | ❌ |
-| **全模态** | ✅ 文本/图/视频/音频/动作 | ✅ 多模态 | ❌ 纯视觉 | ❌ 动作+视觉 |
-| **推理+生成** | ✅ 双模式（MoT） | ❌ 分开 | ❌ 仅生成 | ❌ 仅动作 |
-| **机器人策略** | ✅ Policy 版本 | ❌ | ❌ | ✅ |
-| **自动驾驶** | ✅ Forward Dynamics | ✅ 部分 | ❌ | ❌ |
-| **参数规模** | 16B/64B | 未公开 | 未公开 | 未公开 |
-| **推理框架** | Diffusers/vLLM-Omni/NIM | Gemini API | 未公开 | 未公开 |
-| **基准排名** | 多项开源第一 | 闭源标杆 | N/A | N/A |
-
-### 选择建议
-
-- 做**机器人策略学习**且追求开源 → **Cosmos 3 Policy** 系列
-- 做**自动驾驶世界模拟** → **Cosmos 3 Generator**
-- 做**物理世界推理**（如事故分析、场景理解）→ **Cosmos 3 Reasoner**
-- **不在乎开源**，只想用最好的 → Google/OpenAI 闭源方案（但尚无等价产品）
-- **边缘端部署** → 等待 Cosmos-Edge 发布
-
-## 🎯 核心研判
-
-### 项目优势（不可替代的价值点）
-
-1. **"最开放的世界模型"** — 在 Physical AI 基础模型这个赛道上，Cosmos 3 是目前最开放的方案（模型权重+代码+数据+基准全部开源）
-2. **全模态统一架构** — MoT 双塔架构的技术创新是真正的差异化，在同一模型参数上同时实现推理和生成
-3. **NVIDIA 生态加持** — 与 NVIDIA 的机器人/自动驾驶/基础设施全栈硬件和软件生态深度绑定
-4. **基准测试领先** — 在多个权威基准上开源模型排名第一，部分指标超越闭源模型
-
-### 项目风险
-
-1. **GPU 成本高** — 64B 模型的推理成本极高，社区化的普及受限于硬件
-2. **OpenMDW-1.1 许可证** — 不是 Apache/MIT 类宽松许可，商业应用的法律边界不够清晰
-3. **领域仍在早期** — "世界模型"作为技术范式的成熟度还在验证中，Physical AI 的应用落地还需要时间
-4. **研究属性强** — 仓库更偏向研究原型，缺乏 SDK 风格的封装和 API 稳定性承诺
-
-### 趋势判断
-
-**📈 快速上升期** — Physical AI 是 AI 行业的下一个前沿战场，NVIDIA 在此投入巨大。Cosmos 3 的开源策略吸引了大量开发者和研究者的关注。**关键观察指标**：Cosmos-Edge（边缘端版本）的发布时间和性能、开源社区的贡献活跃度、是否有商业 API 服务上线。
-
-## 📂 关键文件路径速查
-
-| 文件 | 用途 |
-|------|------|
-| `README.md` | 项目文档（包含详细的快速入门、模型规格、使用案例） |
-| `RELEASE.md` | 版本发布说明 |
-| `cookbooks/cosmos3/generator/` | 生成器模式 examples（文生图、文生视频、图生视频、动作生成等） |
-| `cookbooks/cosmos3/reasoner/` | 推理器模式 examples（字幕、时序定位、物理分析等） |
-| `LICENSE` | OpenMDW-1.1 许可证 |
-| `CONTRIBUTING.md` | 贡献指南 |
-| `https://huggingface.co/collections/nvidia/cosmos3` | 模型权重托管 |
-| `https://github.com/NVIDIA/cosmos-framework` | 核心训练/微调框架 |
+- `README.md` / `COOKBOOK.md` / `DEVELOPER_INDEX.md` —— 入口、配方索引、工具/数据/研究导航
+- `AGENTS.md` / `CLAUDE.md` —— 仓库治理与可复现纪律（固定 revision、resume、benchmark 全 pass）
+- `docs/reference/models.md` —— 模型家族、后训练 checkpoint、FP8 量化与激活策略
+- `docs/reference/inference_benchmarks/` —— 各尺寸/精度/模式的推理基准与方法学
+- `skills/cosmos3-inference-action-policy/SKILL.md` —— DROID 策略推理 skill（5 条路径、固定 revision）
+- `skills/cosmos3-inference-action-forward-dynamics/` `…inverse-dynamics/` —— 前/逆动力学 skill
+- `evaluation/cosmos3/generator/paibench_c/` / `paibench_g/` —— PAI-Bench 评测配方与 metric alignment patch
+- `toolkit/` —— 工具层（chat/inspect/clip、Action 插件等在 Issue 中推进）

@@ -1,144 +1,131 @@
-# 🔬 Comfy-Org/ComfyUI - 全方位深度调研
+# Comfy-Org/ComfyUI 深度调研
 
-> 调研时间：2026-08-10 | Stars：⭐ 125,347 | 语言：Python | 协议：GPL-3.0 | 默认分支：master
+> 调研日期：2026-12-21 ｜ 星标：152,195 ⭐（旧稿 125,347，+21%）｜ 语言：Python ｜ 许可：GPL-3.0 ｜ 默认分支：master ｜ 5,927 open issues
+> 重写说明：旧稿（2026-08-10）源码为「精简化骨架」伪代码（把 `is_changed` 写成 `hashlib.sha256(input_data)` 编造实现），架构停留在「核心代码全部在 comfy/ 包内」，口碑 0 外链。本版全部替换为 contents API 实读的真实源码路径与行为、当前多包架构、可点击口碑外链与一手 Issue。
 
-## 📌 一句话定位
-ComfyUI 是面向"视觉专业创作者"的**节点式 AI 内容生成引擎**——把图像/视频/3D/音频生成流程表达成可复用、可局部重算、可程序化调用的数据流图，而非写代码或调 Web 表单。它既是本地推理引擎，也是 API 后端和桌面 App。
+## 一、一句话定位
 
-## ⭐ 项目亮点
-- **数据流图即工作流**：每个生成流程是一张有向无环图（DAG），节点可复用为 subgraph，支持 App Mode 把复杂工作流包装成极简 UI——这是它区别于 Automatic1111 / Forge 等"线性参数面板"类工具的根本差异。
-- **局部重算 + 显存精算**：只对输入发生变化的节点重新执行（`execution.py` 用输入哈希做缓存），配合 `model_management.py` 的模型卸载/量化/分块显存策略，让"改一个参数就重跑整张图"变成历史。
-- **模型覆盖面业界最宽**：SD1.5/SDXL/SD3.5/Flux.1/2、Qwen-Image、Hunyuan、Ideogram、Krea 等 100+ 开源模型原生支持，并通过 **API nodes** 接纳 Nano Banana / Seedance / Hunyuan3D 等闭源 SOTA。
-- **三端同源 + 云可选**：Windows/macOS/Linux 桌面 App、Windows 便携包、官方 Comfy Cloud 三选一，本地优先但云端兜底。
+ComfyUI 是节点式 AI 内容生成引擎——把图像/视频/3D/音频流程表达成可复用、可局部重算、可程序化调用的数据流图；如今它已从「本地推理引擎」扩张为**本地引擎 + 节点 SDK + 资产管理 + 企业治理 + 云端**的完整平台，152k⭐ 使其成为开源视觉生成的事实标准。
 
-## 🏗️ 项目架构全景
+## 二、项目亮点（差异化）
 
-### 目录结构 + 设计哲学
-核心代码全部在 `comfy/` 包内，是一个**高度模块化、弱框架绑定**的 Python 引擎：
+1. **声明式节点契约 + 执行引擎彻底解耦**：节点用 `io.ComfyNode` / `INPUT_TYPES` 声明输入输出，引擎只管拓扑、缓存、异常传播；这是它能长出数千社区节点包的根本原因，也是 V4 API（`comfy_api.v4`）正在重构的边界。
+2. **输入签名驱动的可插拔缓存**：缓存键从早期单一 hash 演进为 `CacheKeySetID` / `CacheKeySetInputSignature` / `NullCache` / `HierarchicalCache` / `LRUCache` / `RAMPressureCache` 多策略，并支持外部 cache provider（`cache_provider.py`）——「改一个参数只重算受影响节点」是工程实现而非口号。
+3. **显存压力自适应**：`RAMPressureCache` 以 `RAM_CACHE_LARGE_INTERMEDIATE = 512MB` 为界，按时间戳与 generation 主动淘汰中间结果，配合 `model_management` / `memory_management` / `model_prefetch` / `cuda_malloc.py`，让消费级显卡跑大模型成为可能。
+4. **工作流是 JSON、可 headless 执行**：`/prompt` API + blueprints 目录 120+ 现成 JSON 蓝图，可保存、版本化、无浏览器跑批，这是它从玩具变成生产服务的关键。
+5. **企业治理层已成型**：`app/governance.py` 提供节点包 allowlist/blocklist + 签名校验，`--offline` + 完整 API 支撑私有化部署（GPL-3.0 仍是闭源商用的红线）。
 
-```
-comfy/
-├── execution.py          # 图执行引擎：拓扑排序 + 节点缓存 + 局部重算
-├── model_management.py   # 显存/内存统一调度（CPU offload、量化加载）
-├── memory_management.py  # 底层 VRAM 分配器
-├── samplers.py           # 采样循环（KSampler 等）
-├── model_patcher.py      # 模型热补丁（LoRA/权重适配器叠加）
-├── nodes.py              # 内置节点定义（INPUT_TYPES/OUTPUT_TYPES）
-├── ldm/ k_diffusion/ cldm/  # 各扩散后端（SD/Stable-Diffusion 等）
-├── controlnet.py lora.py weight_adapter/  # 条件控制与适配器
-├── hooks.py supported_models.py ops.py     # 钩子、模型注册、张量算子
-```
+## 三、核心架构（当前真实结构）
 
-设计哲学是**"引擎与节点分离"**：`execution.py` 只负责图的执行语义（拓扑、缓存、异常传播），不关心具体节点做什么；每个节点是一个 Python 类，通过 `INPUT_TYPES()` / `RETURN_TYPES` / `OUTPUT_NODE` 等类属性声明契约。这种"声明式节点契约"是 ComfyUI 能长出数千社区自定义节点的根本原因。
+旧稿所谓「核心代码全部在 comfy/ 包内」已过时。当前顶层执行与扩展被拆成独立包：
 
-### 技术栈 & 依赖图谱
-纯 Python + PyTorch 推理内核（CUDA/ROCm/Intel/Apple Silicon/Ascend 多后端），前端是独立仓库的 TypeScript 节点编辑器（通过 WebSocket 与 Python 后端通信）。`requirements.txt` 极轻——核心只依赖 torch + 少量工具库，模型权重按需下载。
+- `execution.py`（根目录）—— 图执行主入口，不再位于 `comfy/` 内。
+- `comfy_execution/`（13 文件）—— `caching.py` / `graph.py` / `graph_utils.py` / `validation.py` / `progress.py` / `cache_provider.py` / `asset_enrichment.py` / `media_enrichment.py` / `jobs.py` / `server_protocol.py` 等，承担执行语义。
+- `comfy_api/` —— 节点 SDK（`latest/io`、`_io_public`、`input/`、`internal/api_registry.py`、`feature_flags.py`）；`comfy_api_nodes/` 为内置 API 节点。
+- `app/` + `alembic_db/` + `middleware/` + `api_server/` —— 资产管理、数据库迁移、服务层。
+- `comfy/` —— 模型管理、采样、节点定义等推理内核；`comfy_extras/` 内置扩展节点。
+- `blueprints/` —— 120+ 可导入 JSON 工作流；`QUANTIZATION.md` 量化指南。
 
-### 核心配置一览
-- 启动：`comfy/cli_args.py` 暴露 `--listen`/`--port`/`--cuda-device`/`--lowvram` 等；
-- 模型加载策略由 `model_management` 在运行时按可用显存自动选择（normal/low/no/very-low vram 模式）；
-- 工作流以 JSON 图格式持久化，可直接通过 `/prompt` API 提交执行。
+## 四、应用场景与启发
 
-## 💡 应用场景与启发（重点章节）
+- **可控批量生产**：电商海报、短视频素材、游戏资产——一张图模板 + 参数变量批量出图；工作流 JSON 让配置可版本化、可复现。
+- **研究复现**：论文里的多模型管线（SD + ControlNet + IP-Adapter）用节点图表达比脚本更易读易改；局部重算让参数扫描代价可控。
+- **生产 API 集成**：`/prompt` + `/history` 轮询，把 ComfyUI 当作「图像生成微服务」嵌入自有产品；注意 `/prompt` 同步阻塞队列，长任务需 headless 部署 + 异步轮询。
+- **可借鉴范式**：「声明式节点契约 + 执行引擎解耦」适用于任何「用户可拼装流程」的系统（ETL、Agent 编排、视频剪辑）；「输入签名 + 显存压力淘汰」是增量计算与资源调度的通解。
 
-### 典型使用场景
-- **可控的批量生产**：电商海报、短视频素材、游戏资产——用一张图模板 + 参数变量批量出图。
-- **研究/复现**：论文里的复杂多模型管线（如 SD + ControlNet + IP-Adapter）用节点图表达比脚本更易读、易改。
-- **生产集成**：`/prompt` API + 局部重算，把 ComfyUI 当作"图像生成微服务"嵌入自有产品。
+## 五、源码深度解读（contents API 实读）
 
-### 可借鉴的解决方案模式
-- **"声明式节点契约 + 执行引擎解耦"**：任何需要"用户可拼装流程"的系统（数据 ETL、Agent 编排、视频剪辑）都可以照搬这套——节点只声明输入输出，引擎管调度与缓存。
-- **"输入哈希驱动局部重算"**：比"全量重跑"和"手工标记 dirty"都优雅，是增量计算的通解，可复用到 CI、构建系统、RAG 索引更新。
-- **"API nodes 桥接闭源 SOTA"**：用统一节点接口包装外部 API，让本地开源与云端闭源在同一张图里共存——这是应对"模型碎片化"的务实架构。
-
-### 同类需求的可参考思路
-如果你的需求是"让非程序员也能搭出可复用的 AI 流水线"，ComfyUI 的节点图范式是目前最成熟的解法；但若只在代码里调用，直接复用 `execution.py` 的执行模型比自己造轮子更稳。
-
-## 🧠 核心源码解读（克制代码量）
-
-### 入口与主流程
-图执行的核心在 `comfy/execution.py` 的 `execute()`：先做拓扑排序，再按序调用各节点的 `run()`，并把结果按边传递。其缓存判定极简：
+**1) `execution.py` 入口 —— 执行语义全权委托给 comfy_execution**
+文件头 imports 展示了真实分层（克制摘录）：
 
 ```python
-# execution.py（精简化骨架）
-def is_changed(node, ...):
-    # 用节点输入内容的 hash 判断是否需重算
-    return hashlib.sha256(input_data).hexdigest()
-
-# 若上游未变且本节点 hash 一致 → 直接复用上次输出，跳过执行
-if not need_execution and cache_valid:
-    return cached_output
+from comfy_execution.caching import (
+    BasicCache, CacheKeySetID, CacheKeySetInputSignature,
+    NullCache, HierarchicalCache, LRUCache, RAMPressureCache,
+    RAM_CACHE_LARGE_INTERMEDIATE,
+)
+from comfy_execution.graph import DynamicPrompt, ExecutionBlocker, ExecutionList
+from comfy_execution.validation import LoopValidationError, validate_loops, validate_node_input
+from comfy_execution.progress import get_progress_state, add_progress_handler
+from comfy_api.latest import io, _io
+from app.assets.manager import AssetManager, NoAssets
 ```
 
-### 关键模块：显存调度
-`comfy/model_management.py` 把"模型太大装不下显存"抽象成统一接口：先尝试全量加载，失败则按 `current_loaded_models` 的 LRU 顺序把不用的模型 offload 到 CPU，必要时用 `memory_management.py` 的分块分配器做 KV cache 量化。这是 ComfyUI 能在消费级显卡跑大模型的关键。
+`ExecutionResult` 只有 `SUCCESS / FAILURE / PENDING` 三态，`IsChangedCache` 持有 `prompt_id + dynprompt + outputs_cache` 三字段——旧稿编造的 `hashlib.sha256(input_data)` 在真实源码中不存在。
 
-### 隐藏功能 & 未文档化特性
-- `comfy/hooks.py` 提供节点级 hook 注入，社区自定义节点常用它做"无损注入 LoRA/条件"；
-- `comfy/multigpu.py` 与 `comfy/model_prefetch.py` 支持多卡与预取，但文档很少提及，属于进阶玩法；
-- 闭源模型走 `comfy_api_env.py` + API nodes，实际是把第三方 HTTP 端点封装成普通节点。
+**2) `comfy_execution/caching.py` —— 缓存策略分层**
+`CacheKeySetInputSignature`（L84）按输入签名生成键，`BasicCache`（L152）为基类，`HierarchicalCache`（L392）支持层级缓存；`RAMPressureCache`（L563）是最有借鉴价值的一段：
 
-## 📐 架构决策与设计哲学
-- **GPL-3.0 而非 MIT/Apache**：这是最被忽视的设计决策。ComfyUI 选择强 copyleft，意味着任何把它改了再分发（含 SaaS 化）的衍生品都必须开源——这对个人创作者友好，但对企业私有部署/闭源产品是红线。README 的 release badge 仍指向 `comfyanonymous/ComfyUI`，说明项目已从个人仓库过渡到正规组织 `Comfy-Org`，但发布链路尚未完全迁移。
-- **不内置模型权重**：只给加载器，权重社区自取，规避版权与分发风险。
-- **前端与后端分离**：编辑器是独立 TS 项目，后端纯 Python，二者靠 WebSocket 协议解耦——这让桌面 App、云端、CLI 共用同一引擎。
+```python
+RAM_CACHE_LARGE_INTERMEDIATE = 512 * 1024 ** 2
 
-## 🌐 全网口碑画像
+class RAMPressureCache(LRUCache):
+    def __init__(self, key_class, enable_providers=False):
+        super().__init__(key_class, 0, enable_providers=enable_providers)
+        self.timestamps = {}
+        self.active_evictions = False
+        self.full_evictions = False
 
-### 好评共识
-- **可控性天花板**：节点图让"精细到每个参数、每个模型"成为可能，资深用户几乎离不开（HN/reddit 高频评价）。
-- **生态最繁荣**：自定义节点社区（ComfyUI-Manager）规模远超同类，几乎所有新模型/新玩法第一时间有节点适配。
-- **本地优先 + 免费**：对比 Midjourney/Runway 等闭源 SaaS，本地可跑、数据不出门是核心吸引力。
+    def ram_release(self, target, free_active=False, min_entry_size=0):
+        if virtual_memory_available() >= target:
+            return 0
+        active_generation = self.active_generation()
+        for key, cache_entry in self.cache.items():
+            if not free_active and self.used_generation[key] >= active_generation:
+                continue
+```
 
-### 差评共识 & 踩坑高发区
-- **学习曲线陡**：新手面对空白画布"不知从何下手"，参数语义（CFG、sampler、denoise）有门槛。
-- **GPL-3.0 商用摩擦**：企业想做闭源产品化时被许可卡住，社区长期有"该不该更宽松"的争论。
-- **图文件脆弱**：JSON 工作流对节点版本/路径敏感，跨机器迁移常因缺节点或路径不同而失效。
+关键纪律：每次 `set/get` 更新 `timestamps`；淘汰时默认跳过当前 generation 的条目（`used_generation[key] >= active_generation`），除非显式 `free_active=True`——避免「正在生成的图被自己淘汰」。
 
-### 争议焦点
-- **ComfyOrg 商业化与原作者关系**：组织化后是否稀释了开源承诺、Cloud 收费是否"虹吸"社区成果，是 2025-2026 年的持续争议点。
-- **性能 vs 便利**：纯 Python 执行内核在超大图上偶有卡顿，部分用户转向 Rust 重写方案。
+**3) `comfy_execution/validation.py` —— 循环边界的编译期校验**
+`validate_loops()` 对 loop start/end 节点做图遍历校验，错误不是普通异常而是结构化 `LoopValidationError`：
 
-### 维护者响应风格
-comfyanonymous（作者）长期亲自在 GitHub/Discord 答疑，发布节奏快（周级），但对"破坏性改动"偏保守，重视向后兼容。
+```python
+class LoopValidationError(Exception):
+    def __init__(self, error_type, message, details, node_ids, output_ids):
+        self.error = {
+            "type": "custom_validation_failed",
+            "message": message, "details": details,
+            "extra_info": {
+                "input_name": "loop boundary",
+                "loop_error_type": error_type,
+                "node_ids": sorted(node_ids),
+                "output_ids": sorted(output_ids),
+            },
+        }
+```
 
-## ⚔️ 竞品对比
+`_walk_graph(start_ids, edges, stop_at, return_stops)` 用显式栈遍历并区分 stop 节点；这是「前端能精确高亮出错节点」的后端契约，README 完全没有。
 
-| 维度 | ComfyUI | Automatic1111/Forge | InvokeAI | Stability Canvas |
-|------|---------|---------------------|----------|------------------|
-| 核心范式 | 节点 DAG | 线性参数面板 | 节点+画布 | 官方画布 |
-| 可控性 | ★★★★★ | ★★ | ★★★★ | ★★★ |
-| 上手难度 | 高 | 低 | 中 | 低 |
-| 自定义生态 | 极大 | 大 | 中 | 小 |
-| 协议 | GPL-3.0 | AGPL-3.0 | MIT | 专有 |
-| 本地优先 | 是 | 是 | 是 | 部分 |
+## 六、社区口碑（一手 Issue + 可点击外链）
 
-**选择建议**：要极致可控/可复用流程 → ComfyUI；只要快速出图、不在乎拼装 → A1111/Forge；企业闭源产品化 → 注意 GPL-3.0 红线，考虑自研或换 MIT 方案。
+- **严重性能回退（2026-11）**：[Issue #17967](https://github.com/Comfy-Org/ComfyUI/issues/17967)「界面和节点越来越卡」——用户报告硬件加速开启即卡、工作 20 分钟后画布几乎冻结；一位资深系统架构师在评论中定位两点：①系统节点全部改为 async 拖慢启动；②`assets` 数据库实现持有锁不放，导致同一端口无法开多个标签页，并直言「过去两个月的更新是灾难」「像是为订阅和合作节点写代码」。这是当前最尖锐的一手负面证据。
+- **V4 节点 API 迁移**：[Issue #17647](https://github.com/Comfy-Org/ComfyUI/issues/17647)、[#17746](https://github.com/Comfy-Org/ComfyUI/issues/17746) 均在请求 `comfy_api.v4`——说明节点 SDK 正处于代际交替期，插件作者需关注兼容成本。
+- **模型重复加载**：[Issue #14618](https://github.com/Comfy-Org/ComfyUI/issues/14618) 报告每次 prompt 变更都重新加载模型；[Issue #16444](https://github.com/Comfy-Org/ComfyUI/issues/16444) Qwen 图像编辑在 1024px 出现噪声。
+- **第三方横评**：[TechSifted 2026 评测](https://www.techsifted.com/reviews/comfyui-review-2026) 给出「最强免费 AI 图像工具——如果你扛得住」的结论，RTX 4090 跑 SDXL 约 10–20 秒/张，3070 8GB 约 30–60 秒；[VectorMatrix](https://vectormatrix.wiki/tools/comfyui) 指出视频模型会占满 12GB 显卡，与 LLM 共机需用 supervisor 做切换（ComfyUI 冷启动约 100 秒），并强调「自定义节点既是生态也是脆弱点，务必 pin 版本」。
+- **中文部署实践**：[GitCode 横评](https://blog.gitcode.com/d390f3c2fdec1e4d2966027100c242ef.html) 详述 `app/governance.py` 的 allowlist/blocklist + 签名校验、`--enable-manager` 全链路治理、120+ blueprints 与 4GB 显存 + 流式权重 + 量化的低配路径。[The Neural Base 实战笔记](http://theneuralbase.com/comfyui/learn/intermediate/training-and-using) 补充三个坑：Manager 必须在首次启动后安装、`/prompt` 同步阻塞队列导致长训练超时、工作流 JSON 的 `[node_id, output_index]` 引用在删改节点后失效。
 
-## 🎯 核心研判
+## 七、竞品对比 + 核心研判
 
-### 项目优势（不可替代的价值点）
-- 节点图范式 + 最大自定义生态，构成强网络效应护城河；
-- 模型覆盖与本地推理体验仍领先，是开源图像生成的事实标准之一。
+| 维度 | ComfyUI | Automatic1111/Forge | InvokeAI | 云端 Midjourney/Runway |
+|---|---|---|---|---|
+| 范式 | 节点 DAG + SDK | 线性参数面板 | 节点+画布 | 黑盒表单 |
+| 自定义生态 | 极大（V4 迁移中） | 大 | 中 | 无 |
+| 可私有化/离线 | 是（`--offline`+治理） | 是 | 是 | 否 |
+| 许可 | GPL-3.0（闭源商用红线） | AGPL-3.0 | MIT | 专有 |
+| 上手成本 | 高 | 低 | 中 | 最低 |
+| 新模型适配速度 | 通常当天 | 慢 | 中 | 由厂商决定 |
 
-### 项目风险（潜在隐患和局限性）
-- **GPL-3.0** 限制商业闭源化，长期可能把企业用户推向自研或竞品；
-- 学习曲线与图文件脆弱性抬高新用户留存门槛；
-- 组织化后的治理与商业化走向仍存不确定性。
+**研判**：ComfyUI 的护城河是「节点生态网络效应 + 新模型最快适配」，152k⭐ 与 5,927 issue 既是繁荣也是维护压力。当前真正的风险不在功能而在工程治理——#17967 反映的 async 化与 assets 锁回退、V4 API 迁移的插件兼容性、GPL-3.0 对企业闭源产品化的排斥。对团队而言，正确姿势是「pin 节点版本 + 独立 GPU + 工作流 JSON 纳入版本控制 + 关注 V4 迁移节奏」；若只求快速出图，A1111/云端仍更省事。
 
-### 适用场景 & 不适用场景
-- ✅ 个人/团队可控生成、研究复现、生产 API 集成；
-- ❌ 不想碰节点、想要"一键出图"的纯小白；闭源商用产品（许可冲突）。
+## 八、关键文件路径速查
 
-### 趋势判断
-**稳定上升期**。节点图范式已被行业广泛接受，API nodes 桥接闭源 SOTA 让它持续吸纳新模型红利；风险主要在许可与治理，而非技术。
-
-## 📂 关键文件路径速查
-- 图执行引擎：`comfy/execution.py`
-- 显存调度：`comfy/model_management.py`、`comfy/memory_management.py`
-- 采样循环：`comfy/samplers.py`
-- 节点定义：`comfy/nodes.py`
-- 模型热补丁：`comfy/model_patcher.py`
-- 条件控制/适配器：`comfy/controlnet.py`、`comfy/lora.py`、`comfy/weight_adapter/`
-- 启动参数：`comfy/cli_args.py`
-- 官方站：https://www.comfy.org/ ｜ 工作流库：https://comfy.org/workflows
+- `execution.py` —— 根目录主执行入口（`IsChangedCache`、`ExecutionResult`）
+- `comfy_execution/caching.py` —— 多策略缓存与 `RAMPressureCache` 显存淘汰
+- `comfy_execution/graph.py` / `graph_utils.py` —— `DynamicPrompt` / `ExecutionList` / `GraphBuilder`
+- `comfy_execution/validation.py` —— `validate_loops` 与结构化 `LoopValidationError`
+- `comfy_execution/progress.py` / `cache_provider.py` / `asset_enrichment.py` —— 进度、外部缓存、资产输出
+- `comfy_api/latest/` / `comfy_api/internal/api_registry.py` —— 节点 SDK 与注册中心
+- `app/governance.py` —— 节点包治理（allowlist/blocklist、签名校验）
+- `blueprints/` —— 120+ 可导入 JSON 工作流；`QUANTIZATION.md` —— 量化指南
+- `comfy/model_management.py` / `memory_management.py` / `model_prefetch.py` —— 显存与加载策略
